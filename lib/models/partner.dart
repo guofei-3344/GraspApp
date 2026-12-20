@@ -7,6 +7,8 @@ class Partner {
   final String? phone;
   final String? address;
   final double balance;
+  final double? lat;
+  final double? lng;
 
   Partner({
     required this.id,
@@ -17,6 +19,8 @@ class Partner {
     this.phone,
     this.address,
     this.balance = 0,
+    this.lat,
+    this.lng,
   });
 
   factory Partner.fromMap(Map<String, dynamic> m) => Partner(
@@ -28,6 +32,8 @@ class Partner {
         phone: m['phone'] as String?,
         address: m['address'] as String?,
         balance: (m['balance'] as num?)?.toDouble() ?? 0,
+        lat: (m['lat'] as num?)?.toDouble(),
+        lng: (m['lng'] as num?)?.toDouble(),
       );
 
   Map<String, dynamic> toInsert(String shopId) => {
@@ -37,7 +43,11 @@ class Partner {
         'contact': contact,
         'phone': phone,
         'address': address,
+        'lat': lat,
+        'lng': lng,
       };
 
   bool get isSupplier => type == 'supplier';
+
+  bool get hasLocation => lat != null && lng != null;
 }

@@ -1,7 +1,9 @@
 // 客户/供应商 编辑弹层（从 partner_list_page.dart 抽出，供多页复用）
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/partner.dart';
 import '../services/partner_service.dart';
+import '../services/location_service.dart';
 import '../services/ocr_service.dart';
 import '../pages/text_scan_page.dart';
 import 'no_share_menu.dart';
@@ -30,6 +32,14 @@ class PartnerEditorSheetState extends State<PartnerEditorSheet> {
   late final TextEditingController _address;
   bool _saving = false;
   bool _scanning = false;
+  double? _lat;
+  double? _lng;
+  bool _locating = false;
+  // 地址联想：高德 Web 服务 输入提示
+  List<Map<String, String>> _addressTips = [];
+  Timer? _tipsTimer;
+  int _tipsSeq = 0;
+  bool _suppressTips = false;
 
   bool get _isEdit => widget.partner != null;
   bool get _isCust => widget.type == 'customer';
@@ -42,6 +52,9 @@ class PartnerEditorSheetState extends State<PartnerEditorSheet> {
     _contact = TextEditingController(text: p?.contact ?? '');
     _phone = TextEditingController(text: p?.phone ?? '');
     _address = TextEditingController(text: p?.address ?? '');
+    _lat = p?.lat;
+    _lng = p?.lng;
+    _address.addListener(_onAddressChanged);
   }
 
   @override
@@ -49,6 +62,7 @@ class PartnerEditorSheetState extends State<PartnerEditorSheet> {
     _name.dispose();
     _contact.dispose();
     _phone.dispose();
+    _tipsTimer?.cancel();
     _address.dispose();
     super.dispose();
   }
@@ -221,6 +235,75 @@ class PartnerEditorSheetState extends State<PartnerEditorSheet> {
     return r == true;
   }
 
+  /// 地址输入变化时做防抖联想（高德 Web 服务）
+  void _onAddressChanged() {
+    if (_suppressTips) return;
+    final kw = _address.text.trim();
+    _tipsTimer?.cancel();
+    if (kw.length < 2) {
+      if (_addressTips.isNotEmpty) {
+        setState(() => _addressTips = []);
+      }
+      return;
+    }
+    final seq = ++_tipsSeq;
+    _tipsTimer = Timer(const Duration(milliseconds: 350), () async {
+      final list = await LocationService.inputTips(kw);
+      if (!mounted || seq != _tipsSeq) return;
+      setState(() => _addressTips = list);
+    });
+  }
+
+  void _onTipTap(Map<String, String> tip) {
+    final name = tip['name'] ?? '';
+    final addr = tip['addr'] ?? '';
+    final full = addr.isNotEmpty && addr != '[]' && !name.contains(addr)
+        ? '$name $addr'
+        : name;
+    final la = double.tryParse(tip['lat'] ?? '');
+    final ln = double.tryParse(tip['lng'] ?? '');
+    _tipsTimer?.cancel();
+    _tipsSeq++;
+    _suppressTips = true;
+    _address.text = full;
+    _suppressTips = false;
+    setState(() {
+      _addressTips = [];
+      if (la != null && ln != null) {
+        _lat = la;
+        _lng = ln;
+      }
+    });
+    FocusScope.of(context).unfocus();
+  }
+
+  /// 打开内置地图选点页，成功后反查中文地址（地址为空时回填）
+  Future<void> _pickLocation() async {
+    if (_locating) return;
+    setState(() => _locating = true);
+    try {
+      final r = await LocationService.pickLocation(
+          lat: _lat, lng: _lng, addr: _address.text.trim());
+      if (r == null) {
+        _toast('未选择位置');
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _lat = r[0];
+        _lng = r[1];
+      });
+      if (_address.text.trim().isEmpty) {
+        final addr = await LocationService.reverseGeocode(r[0], r[1]);
+        if (addr != null && addr.isNotEmpty && mounted) {
+          setState(() => _address.text = addr);
+        }
+      }
+      _toast('已记录位置');
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
   Future<void> _save() async {
     final name = _name.text.trim();
     if (name.isEmpty) {
@@ -243,6 +326,8 @@ class PartnerEditorSheetState extends State<PartnerEditorSheet> {
         'contact': _contact.text.trim().isEmpty ? null : _contact.text.trim(),
         'phone': _phone.text.trim().isEmpty ? null : _phone.text.trim(),
         'address': _address.text.trim().isEmpty ? null : _address.text.trim(),
+        'lat': _lat,
+        'lng': _lng,
       };
       if (_isEdit) {
         await PartnerService.update(widget.partner!.id, data);
@@ -257,6 +342,8 @@ class PartnerEditorSheetState extends State<PartnerEditorSheet> {
             contact: data['contact'] as String?,
             phone: data['phone'] as String?,
             address: data['address'] as String?,
+            lat: _lat,
+            lng: _lng,
           ),
         );
       }
@@ -344,12 +431,80 @@ class PartnerEditorSheetState extends State<PartnerEditorSheet> {
               TextField(
           contextMenuBuilder: noShareEditableMenu,
                 controller: _address,
-                decoration: const InputDecoration(
+                onChanged: (_) => _onAddressChanged(),
+                decoration: InputDecoration(
                   labelText: '地址',
-                  border: OutlineInputBorder(),
+                  border: const OutlineInputBorder(),
                   isDense: true,
+                  suffixIcon: _locating
+                      ? const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        )
+                      : IconButton(
+                          tooltip: '地图定位',
+                          icon: const Icon(Icons.location_on_outlined,
+                              color: Colors.red),
+                          onPressed: _pickLocation,
+                        ),
                 ),
               ),
+              if (_addressTips.isNotEmpty)
+                Container(
+                  margin: const EdgeInsets.only(top: 4),
+                  constraints: const BoxConstraints(maxHeight: 210),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    border: Border.all(color: Colors.black12),
+                    borderRadius: BorderRadius.circular(6),
+                    boxShadow: const [
+                      BoxShadow(
+                          color: Color(0x14000000),
+                          blurRadius: 6,
+                          offset: Offset(0, 2)),
+                    ],
+                  ),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: EdgeInsets.zero,
+                    itemCount: _addressTips.length,
+                    separatorBuilder: (_, __) =>
+                        const Divider(height: 1, color: Colors.black12),
+                    itemBuilder: (_, i) {
+                      final t = _addressTips[i];
+                      final nm = t['name'] ?? '';
+                      final ad = t['addr'] ?? '';
+                      final showAd =
+                          ad.isNotEmpty && ad != '[]' && !nm.contains(ad);
+                      return InkWell(
+                        onTap: () => _onTipTap(t),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(nm,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 14)),
+                              if (showAd)
+                                Text(ad,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        fontSize: 12, color: Colors.grey)),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
               const SizedBox(height: 16),
               SizedBox(
                 height: 46,

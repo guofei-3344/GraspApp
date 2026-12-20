@@ -5,6 +5,7 @@ import '../models/partner.dart';
 import '../services/bill_service.dart';
 import '../services/partner_service.dart';
 import '../services/shop_service.dart';
+import '../services/location_service.dart';
 import '../utils/format.dart';
 import 'bill_list_page.dart';
 import '../widgets/partner_editor_sheet.dart';
@@ -198,6 +199,14 @@ class _PartnerBillsPageState extends State<PartnerBillsPage> {
     );
   }
 
+  Future<void> _goMap(double lat, double lng, String mode) async {
+    final ok = await LocationService.openGeo(lat, lng, mode: mode);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('未找到地图应用，请先安装高德/百度地图')));
+    }
+  }
+
   Widget _headCard(Partner p) {
     final sub = <String>[];
     if ((p.phone ?? '').isNotEmpty) sub.add('电话 ${p.phone}');
@@ -242,6 +251,40 @@ class _PartnerBillsPageState extends State<PartnerBillsPage> {
             const SizedBox(height: 8),
             Text(sub.join('　'),
                 style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+          ],
+          if (p.hasLocation) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFE11D2E),
+                      side: const BorderSide(color: Color(0xFFE11D2E)),
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    icon: const Icon(Icons.location_on_outlined, size: 16),
+                    label: const Text('查看位置', style: TextStyle(fontSize: 12)),
+                    onPressed: () => _goMap(p.lat!, p.lng!, 'view'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      backgroundColor: const Color(0xFFE11D2E),
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    icon: const Icon(Icons.navigation_outlined, size: 16),
+                    label: const Text('导航', style: TextStyle(fontSize: 12)),
+                    onPressed: () => _goMap(p.lat!, p.lng!, 'nav'),
+                  ),
+                ),
+              ],
+            ),
           ],
           const SizedBox(height: 10),
           Row(

@@ -89,4 +89,6 @@ dependencies {
     implementation "androidx.lifecycle:lifecycle-runtime-ktx:2.6.2"
     implementation "androidx.core:core:1.12.0"
     implementation "com.google.mlkit:text-recognition-chinese:16.0.1"
+    implementation "com.amap.api:3dmap:10.0.600"
+    implementation files("libs/amap-search-9.7.1.jar")
 }

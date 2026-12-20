@@ -19,12 +19,17 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import android.os.Handler
+import android.app.Activity
+import android.net.Uri
 import android.os.Looper
 
 class MainActivity : FlutterActivity() {
     private var updateChannel: MethodChannel? = null
 
     private val channelName = "com.grasp.lite/share"
+    /** 地图选点：等待结果的 Flutter 回调（同一时间只允许一个） */
+    private var pendingPickResult: MethodChannel.Result? = null
+    private val REQ_PICK_LOCATION = 8801
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -86,6 +91,42 @@ class MainActivity : FlutterActivity() {
                         } else {
                             result.success(installApk(f))
                         }
+                    }
+                    "pickLocation" -> {
+                        val lat = call.argument<String>("lat") ?: ""
+                        val lng = call.argument<String>("lng") ?: ""
+                        val addr = call.argument<String>("addr") ?: ""
+                        try {
+                            pendingPickResult?.success(null)
+                        } catch (_: Throwable) {
+                        }
+                        pendingPickResult = result
+                        if (!startPickLocation(lat, lng, addr)) {
+                            pendingPickResult = null
+                            result.success(null)
+                        }
+                    }
+                    "openGeo" -> {
+                        val lat = call.argument<String>("lat") ?: ""
+                        val lng = call.argument<String>("lng") ?: ""
+                        val mode = call.argument<String>("mode") ?: "view"
+                        result.success(openGeo(lat, lng, mode))
+                    }
+                    "inputTips" -> {
+                        val kw = call.argument<String>("keywords") ?: ""
+                        val city = call.argument<String>("city") ?: ""
+                        Thread {
+                            val tips = inputTips(kw, city)
+                            runOnUiThread { result.success(tips) }
+                        }.start()
+                    }
+                    "reverseGeocode" -> {
+                        val lat = call.argument<String>("lat") ?: ""
+                        val lng = call.argument<String>("lng") ?: ""
+                        Thread {
+                            val addr = reverseGeocode(lat, lng)
+                            runOnUiThread { result.success(addr) }
+                        }.start()
                     }
                     else -> result.notImplemented()
                 }
@@ -421,4 +462,250 @@ class MainActivity : FlutterActivity() {
             return null
         }
     }
+
+    // ================= 地图定位相关 =================
+
+    /** 打开内置地图选点页（高德 SDK）：拖动地图把图钉对准位置后点确认 */
+    private fun startPickLocation(lat: String, lng: String, addr: String = ""): Boolean {
+        try {
+            val intent = Intent(this, MapPickActivity::class.java)
+            if (lat.isNotEmpty() && lng.isNotEmpty()) {
+                val la = lat.toDoubleOrNull()
+                val ln = lng.toDoubleOrNull()
+                if (la != null && ln != null) {
+                    intent.putExtra(MapPickActivity.EXTRA_LAT, la)
+                    intent.putExtra(MapPickActivity.EXTRA_LNG, ln)
+                }
+            }
+            if (addr.isNotEmpty()) {
+                intent.putExtra(MapPickActivity.EXTRA_ADDR, addr)
+            }
+            startActivityForResult(intent, REQ_PICK_LOCATION)
+            return true
+        } catch (t: Throwable) {
+            Log.e("GraspLite", "pickLocation failed", t)
+            return false
+        }
+    }
+
+    /** 打开地图查看位置 / 导航 */
+    private fun openGeo(lat: String, lng: String, mode: String): Boolean {
+        if (lat.isEmpty() || lng.isEmpty()) return false
+        try {
+            val uriStr = if (mode == "nav")
+                "amapuri://route/plan/?dlat=$lat&dlon=$lng&t=0"
+            else
+                "amapuri://route/plan/?dlat=$lat&dlon=$lng"
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriStr))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            return true
+        } catch (t: Throwable) {
+            // 退一步：用网页地图
+            try {
+                val web = Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://uri.amap.com/marker?position=$lng,$lat"))
+                web.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(web)
+                return true
+            } catch (t2: Throwable) {
+                Log.e("GraspLite", "openGeo failed", t2)
+                return false
+            }
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PICK_LOCATION) return
+        val res = pendingPickResult
+        pendingPickResult = null
+        if (res == null) return
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            res.success(null)
+            return
+        }
+        var lat = 0.0
+        var lng = 0.0
+        var ok = false
+        // 优先读内置选点页回传的坐标
+        if (data.hasExtra(MapPickActivity.EXTRA_RESULT_LAT) &&
+            data.hasExtra(MapPickActivity.EXTRA_RESULT_LNG)) {
+            val rla = data.getDoubleExtra(MapPickActivity.EXTRA_RESULT_LAT, Double.NaN)
+            val rln = data.getDoubleExtra(MapPickActivity.EXTRA_RESULT_LNG, Double.NaN)
+            if (!rla.isNaN() && !rln.isNaN()) {
+                lat = rla
+                lng = rln
+                ok = true
+            }
+        }
+        val d = if (ok) null else data.data
+        if (d != null) {
+            try {
+                val sch = d.scheme ?: ""
+                if (sch.startsWith("geo")) {
+                    val ss = d.schemeSpecificPart ?: ""
+                    val qIdx = ss.indexOf('?')
+                    val body = if (qIdx >= 0) ss.substring(0, qIdx) else ss
+                    val parts = body.split(",")
+                    if (parts.size >= 2) {
+                        lat = parts[0].toDouble()
+                        lng = parts[1].toDouble()
+                        ok = true
+                    }
+                } else if (sch == "http" || sch == "https") {
+                    val q = d.getQueryParameter("q") ?: d.getQueryParameter("position") ?: ""
+                    val parts = q.split(",")
+                    if (parts.size >= 2) {
+                        val a = parts[0].toDoubleOrNull()
+                        val b = parts[1].toDoubleOrNull()
+                        if (a != null && b != null) {
+                            // 高德 position=lng,lat；google q=lat,lng
+                            if ((d.getQueryParameter("position") ?: "").isNotEmpty()) {
+                                lng = a; lat = b
+                            } else {
+                                lat = a; lng = b
+                            }
+                            ok = true
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        if (!ok) {
+            res.success(null)
+            return
+        }
+        val out = HashMap<String, Any>()
+        out["lat"] = lat
+        out["lng"] = lng
+        res.success(out)
+    }
+
+    private val AMAP_WEB_KEY = "b7cd8080e8fc9925e96404308c33cfd1"
+
+    /** 高德 Web 服务 输入提示（地址联想），返回 [{"name":..,"addr":..,"lat":..,"lng":..}] */
+    private fun inputTips(keywords: String, city: String): List<Map<String, String>> {
+        val out = ArrayList<Map<String, String>>()
+        val kw = keywords.trim()
+        if (kw.isEmpty()) return out
+        try {
+            val enc = java.net.URLEncoder.encode(kw, "UTF-8")
+            val cty = if (city.trim().isEmpty()) "" else java.net.URLEncoder.encode(city.trim(), "UTF-8")
+            val url = URL("https://restapi.amap.com/v3/assistant/inputtips?key=$AMAP_WEB_KEY&keywords=$enc&city=$cty&datatype=all&output=json")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 6000
+            conn.readTimeout = 6000
+            conn.setRequestProperty("User-Agent", "GraspLite/1.0")
+            val code = conn.responseCode
+            if (code != 200) {
+                Log.e("GraspLite", "inputTips http $code")
+                conn.disconnect()
+                return out
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            conn.disconnect()
+            if (body.contains("\"status\":\"0\"")) {
+                Log.e("GraspLite", "inputTips error: " + jsonStr(body, "info"))
+                return out
+            }
+            // 逐个 tip 解析（tips 数组内每个对象）
+            var i = body.indexOf("\"tips\"")
+            if (i < 0) return out
+            var j = body.indexOf('[', i)
+            if (j < 0) return out
+            var depth = 0
+            var start = -1
+            var k = j
+            while (k < body.length) {
+                val ch = body[k]
+                if (ch == '{') {
+                    if (depth == 0) start = k
+                    depth++
+                } else if (ch == '}') {
+                    depth--
+                    if (depth == 0 && start >= 0) {
+                        val obj = body.substring(start, k + 1)
+                        val name = jsonStr(obj, "name")
+                        val addr = jsonStr(obj, "address")
+                        val loc = jsonStr(obj, "location")
+                        if (name.isNotEmpty()) {
+                            val m = HashMap<String, String>()
+                            m["name"] = name
+                            m["addr"] = addr
+                            var la = ""
+                            var ln = ""
+                            if (loc.contains(",")) {
+                                val p = loc.split(",")
+                                ln = p[0].trim()
+                                la = p[1].trim()
+                            }
+                            m["lat"] = la
+                            m["lng"] = ln
+                            out.add(m)
+                        }
+                        if (out.size >= 12) break
+                        start = -1
+                    }
+                }
+                k++
+            }
+            return out
+        } catch (t: Throwable) {
+            Log.e("GraspLite", "inputTips failed", t)
+            return out
+        }
+    }
+
+    /** 用经纬度反查中文地址（免注册免费接口，失败返回空串） */
+    private fun reverseGeocode(lat: String, lng: String): String {
+        if (lat.isEmpty() || lng.isEmpty()) return ""
+        try {
+            val url = URL("https://api.bigdatacloud.net/data/reverse-geocode-client" +
+                    "?latitude=$lat&longitude=$lng&localityLanguage=zh")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 6000
+            conn.readTimeout = 6000
+            conn.setRequestProperty("User-Agent", "GraspLite/1.0")
+            val code = conn.responseCode
+            if (code != 200) {
+                conn.disconnect()
+                return ""
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            conn.disconnect()
+            // 极简 JSON 取值（不引第三方库）
+            val sub = jsonStr(body, "principalSubdivision")
+            val city = jsonStr(body, "city")
+            val loc = jsonStr(body, "locality")
+            val parts = ArrayList<String>()
+            if (sub.isNotEmpty()) parts.add(sub)
+            if (city.isNotEmpty() && city != sub) parts.add(city)
+            if (loc.isNotEmpty() && loc != city) parts.add(loc)
+            return parts.joinToString("")
+        } catch (t: Throwable) {
+            Log.e("GraspLite", "reverseGeocode failed", t)
+            return ""
+        }
+    }
+
+    private fun jsonStr(body: String, key: String): String {
+        val k = "\"$key\""
+        val i = body.indexOf(k)
+        if (i < 0) return ""
+        val c = body.indexOf(':', i + k.length)
+        if (c < 0) return ""
+        // value must be a string starting with a quote; array/number/null -> empty
+        var p = c + 1
+        while (p < body.length && (body[p] == ' ' || body[p] == '\t' || body[p] == '\n' || body[p] == '\r')) p++
+        if (p >= body.length || body[p] != '"') return ""
+        val q1 = p
+        val q2 = body.indexOf('"', q1 + 1)
+        if (q2 < 0) return ""
+        return body.substring(q1 + 1, q2)
+    }
+
 }
