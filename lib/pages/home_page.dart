@@ -45,6 +45,8 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _load();
     _loadVer();
+    // 启动后静默检查更新：有新版就自动弹窗提示（不用手动点「检查更新」）
+    Future<void>.delayed(const Duration(seconds: 2), _autoCheckUpdate);
     // 后台云同步拉回新数据后，首页自动刷新一次
     _syncSub = LocalDb.I.dataChanged.listen((_) {
       if (mounted) _load();
@@ -601,6 +603,26 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(msg), duration: const Duration(seconds: 2)));
+  }
+
+  /// 启动时静默检查：只负责「发现新版就弹窗」，网络失败/已是最新都不打扰用户。
+  /// 用户点「立即更新」后走跟手动检查完全一样的下载安装流程。
+  Future<void> _autoCheckUpdate() async {
+    if (_checking) return;
+    try {
+      final local = await UpdateService.I.currentVersion();
+      if (mounted) setState(() => _ver = local);
+      final info = await UpdateService.I.remoteInfo();
+      if (info == null) return; // 连不上就静默跳过，不弹任何提示
+      final remote = (info['version'] ?? '').toString();
+      final url = (info['url'] ?? '').toString();
+      if (remote.isEmpty || url.isEmpty) return;
+      if (!UpdateService.isNewer(remote, local)) return;
+      // 有新版本 → 复用 _checkUpdate 的弹窗与安装流程
+      await _checkUpdate();
+    } catch (_) {
+      // 启动检查失败不影响使用
+    }
   }
 
   Future<void> _checkUpdate() async {
