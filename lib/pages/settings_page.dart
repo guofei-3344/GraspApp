@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/shop_service.dart';
+import '../widgets/no_share_menu.dart';
 
 /// 店铺设置：店名 / 电话 / 地址 / 微信 / 小票页脚
 class SettingsPage extends StatefulWidget {
@@ -146,6 +147,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 4),
                   SelectableText(
                     _inviteCode,
+                    contextMenuBuilder: noShareEditableMenu,
                     style: const TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.bold,

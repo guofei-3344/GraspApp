@@ -1,65 +1,35 @@
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'local_db.dart';
 
-/// 店铺（账套）服务：两个用户通过同一个 shop 共享数据
+/// 店铺（账套）服务 —— 本地单机版，固定一个默认店铺
 class ShopService {
-  static SupabaseClient get db => Supabase.instance.client;
-  static const _kShopId = 'current_shop_id';
-
   static Map<String, dynamic>? _cache;
 
-  /// 当前用户所属的第一个店铺，没有则返回 null
+  /// 当前店铺（始终存在，init 时自动建立）
   static Future<Map<String, dynamic>?> myShop() async {
     if (_cache != null) return _cache;
-    final uid = db.auth.currentUser?.id;
-    if (uid == null) return null;
-
-    final rows = await db
-        .from('shop_members')
-        .select('role, shops(*)')
-        .eq('user_id', uid)
-        .limit(1);
-
-    final list = (rows as List);
-    if (list.isEmpty) return null;
-    final shop = list.first['shops'] as Map<String, dynamic>?;
-    _cache = shop;
-    if (shop != null) {
-      final sp = await SharedPreferences.getInstance();
-      await sp.setString(_kShopId, shop['id'] as String);
-    }
-    return shop;
+    final row = LocalDb.I.findById('shops', LocalDb.defaultShopId);
+    if (row == null) return null;
+    _cache = Map<String, dynamic>.from(row);
+    return _cache;
   }
 
-  /// 当前店铺 ID（用于插入数据）
-  static Future<String> requireShopId() async {
-    final shop = await myShop();
-    if (shop == null) throw Exception('还没有店铺，请先创建或加入店铺');
-    return shop['id'] as String;
-  }
+  /// 当前店铺 ID
+  static Future<String> requireShopId() async => LocalDb.defaultShopId;
 
-  /// 创建店铺，返回店铺行（含 invite_code）
+  /// 本地版不支持多店铺，直接返回当前店铺
   static Future<Map<String, dynamic>> createShop(String name) async {
-    final uid = db.auth.currentUser!.id;
-    final res = await db
-        .from('shops')
-        .insert({'name': name, 'owner_id': uid})
-        .select()
-        .single();
-    _cache = res;
-    return res;
+    await LocalDb.I.update('shops', LocalDb.defaultShopId, {'name': name});
+    _cache = null;
+    final row = await myShop();
+    return row ?? {};
   }
 
-  /// 按邀请码加入店铺，返回 shop_id
-  static Future<String> joinShop(String code) async {
-    final res = await db.rpc('fn_join_shop_by_code', params: {'p_code': code.trim()});
-    _cache = null;
-    return res.toString();
-  }
+  /// 本地版不支持邀请码加入
+  static Future<String> joinShop(String code) async => LocalDb.defaultShopId;
 
   /// 更新店铺资料（店名/电话/地址/底部文案）
   static Future<void> updateShop(String shopId, Map<String, dynamic> data) async {
-    await db.from('shops').update(data).eq('id', shopId);
+    await LocalDb.I.update('shops', shopId, data);
     _cache = null;
   }
 

@@ -13,22 +13,24 @@ android/.gradle/
 android/app/debug/
 android/app/profile/
 android/app/release/
+android/key.properties
+*.jks
+*.keystore
 ios/Pods/
 .DS_Store
-# CI 需要：android/app/grasp-debug.keystore 和 android/key.properties 必须提交
-# （它们是本机调试签名，密码为公开默认 android，非正式发布密钥）
-.bak_android/
-.ci_backup/
+
+# 本地临时/备份文件
 *.bak
-*.bak[0-9]
-*.bak[0-9][0-9]
-*.orig
-*.del
-.trashed-*
-.fmtrashed-*
-third_party/
+*.bak*
+*.log
+build_log.txt
+lib_bak_red/
+lib_check/
+.bak_android/
+fix2.py
+patch_card.py
+patch_sharetext.py
+push-to-github.sh
 apk/
 logs/
-build_log.txt
-flutter_01.log
-push-to-github.sh
+third_party/

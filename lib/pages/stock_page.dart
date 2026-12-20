@@ -164,8 +164,7 @@ class _StockPageState extends State<StockPage>
         style: const TextStyle(fontSize: 14),
       ),
       subtitle: Text(
-        '成本 ¥${Fmt.money(p.purchasePrice)}　售价 ¥${Fmt.money(p.salePrice)}'
-        '${low ? '　预警线 ${Fmt.qty(p.stockWarn)}' : ''}',
+        '库存 ${Fmt.qty(p.stock)}${p.unit}',
         style: TextStyle(
           fontSize: 12,
           color: low ? Colors.red : Colors.grey.shade600,
@@ -218,32 +217,46 @@ class _StockPageState extends State<StockPage>
   }
 
   Widget _logTile(Map<String, dynamic> r) {
-    final qty = (r['qty'] as num?)?.toDouble() ?? 0;
+    // 本地库字段：change_qty / stock_after / note / products{}
+    final qty = double.tryParse('${r['change_qty'] ?? 0}') ?? 0;
     final isIn = qty >= 0;
     final prod = r['products'] as Map<String, dynamic>?;
-    final name = (prod?['name'] as String?) ?? '未知商品';
-    final unit = (prod?['unit'] as String?) ?? '';
+    final name = (prod?['name'] ?? '未知商品').toString();
+    final unit = (prod?['unit'] ?? '').toString();
+    final after = double.tryParse('${r['stock_after'] ?? ''}');
     final created = DateTime.tryParse('${r['created_at']}')?.toLocal();
+    final note = (r['note'] ?? '').toString();
 
     return ListTile(
-      leading: Text(
-        isIn ? '入' : '出',
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.bold,
-          color: isIn ? Colors.green : Colors.orange,
+      leading: Container(
+        width: 30,
+        height: 30,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: (isIn ? Colors.green : Colors.orange).withOpacity(0.12),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(
+          isIn ? '入' : '出',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.bold,
+            color: isIn ? Colors.green : Colors.orange,
+          ),
         ),
       ),
       title: Text(name, style: const TextStyle(fontSize: 14)),
       subtitle: Text(
-        '${r['reason'] ?? ''}'
-        '${created != null ? '　${Fmt.dateTime(created)}' : ''}',
+        '${note.isEmpty ? (isIn ? '入库' : '出库') : note}'
+        '${created != null ? '　${Fmt.dateTime(created)}' : ''}'
+        '${after != null ? '　结存 ${Fmt.qty(after)}$unit' : ''}',
         style: const TextStyle(fontSize: 11),
       ),
       trailing: Text(
         '${isIn ? '+' : ''}${Fmt.qty(qty)}$unit',
         style: TextStyle(
           fontWeight: FontWeight.bold,
+          fontSize: 15,
           color: isIn ? Colors.green : Colors.orange,
         ),
       ),

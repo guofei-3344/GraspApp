@@ -67,7 +67,7 @@ class _LoginPageState extends State<LoginPage> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Icon(Icons.storefront, size: 64, color: Color(0xFF0F62FE)),
+                  const Icon(Icons.storefront, size: 64, color: Color(0xFFE11D2E)),
                   const SizedBox(height: 12),
                   Text(
                     '管家小助手',

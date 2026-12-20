@@ -8,7 +8,8 @@ class BillItem {
   final String unit;
   final double qty;
   final double price;
-
+  /// 是否为赠品行（0 元、随主商品出库，详情页合并到主行显示）
+  final bool isGift;
   BillItem({
     this.id,
     required this.billId,
@@ -18,6 +19,7 @@ class BillItem {
     this.unit = '个',
     required this.qty,
     required this.price,
+    this.isGift = false,
   });
 
   double get amount => qty * price;
@@ -29,10 +31,13 @@ class BillItem {
       billId: m['bill_id'] as String,
       productId: m['product_id'] as String,
       productName: (p?['name'] as String?) ?? '',
-      spec: p?['spec'] as String?,
+      spec: (m["spec_label"] as String?)?.isNotEmpty == true
+          ? m["spec_label"] as String?
+          : p?["spec"] as String?,
       unit: (p?['unit'] as String?) ?? '个',
       qty: (m['qty'] as num?)?.toDouble() ?? 0,
       price: (m['price'] as num?)?.toDouble() ?? 0,
+      isGift: m['is_gift'] == true || m['is_gift'] == 1,
     );
   }
 
@@ -42,6 +47,8 @@ class BillItem {
         'qty': qty,
         'price': price,
         'amount': amount,
+        'spec_label': spec,
+        'is_gift': isGift,
       };
 }
 
@@ -76,9 +83,11 @@ class Bill {
     this.items = const [],
   });
 
-  double get unpaid => totalAmount - paidAmount;
+  bool get isReturn => type == 'return';
+  /// 退货单是把货退回来、钱退给客户，不产生客户欠款；只有销售/采购单才有欠款。
+  double get unpaid => isReturn ? 0 : (totalAmount - paidAmount);
   bool get isSale => type == 'sale';
-  String get typeLabel => isSale ? '销售单' : '采购单';
+  String get typeLabel => isSale ? '销售单' : (isReturn ? '退货单' : '采购单');
 
   factory Bill.fromMap(Map<String, dynamic> m) => Bill(
         id: m['id'] as String,

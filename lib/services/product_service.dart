@@ -1,59 +1,91 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/product.dart';
+import 'local_db.dart';
 
+/// 商品服务（本地版，接口与原云端版完全一致）
 class ProductService {
-  static SupabaseClient get db => Supabase.instance.client;
+  static Future<List<Product>> list(String shopId,
+      {String? keyword, bool onlyActive = true}) async {
+    var rows = LocalDb.I.rows('products').where((r) {
+      if ((r['shop_id'] ?? LocalDb.defaultShopId) != shopId) return false;
+      if (onlyActive && r['is_active'] == false) return false;
+      return true;
+    });
 
-  static Future<List<Product>> list(String shopId, {String? keyword}) async {
-    var q = db.from('products').select().eq('shop_id', shopId).eq('is_active', true);
-    if (keyword != null && keyword.isNotEmpty) {
-      q = q.or('name.ilike.%$keyword%,code.ilike.%$keyword%,barcode.ilike.%$keyword%');
+    if (keyword != null && keyword.trim().isNotEmpty) {
+      final k = keyword.trim().toLowerCase();
+      rows = rows.where((r) {
+        final name = (r['name'] ?? '').toString().toLowerCase();
+        final code = (r['code'] ?? '').toString().toLowerCase();
+        final barcode = (r['barcode'] ?? '').toString().toLowerCase();
+        return name.contains(k) || code.contains(k) || barcode.contains(k);
+      });
     }
-    final rows = await q.order('created_at', ascending: false);
-    return (rows as List).map((e) => Product.fromMap(e as Map<String, dynamic>)).toList();
+
+    final list = rows.toList();
+    list.sort((a, b) {
+      final ca = (a['created_at'] ?? '').toString();
+      final cb = (b['created_at'] ?? '').toString();
+      return cb.compareTo(ca);
+    });
+    return list.map((e) => Product.fromMap(Map<String, dynamic>.from(e))).toList();
   }
 
-  static Future<Product> getById(String id) async {
-    final row = await db.from('products').select().eq('id', id).single();
+  static Future<Product?> findByBarcode(String shopId, String barcode) async {
+    final b = barcode.trim();
+    if (b.isEmpty) return null;
+    for (final r in LocalDb.I.rows('products')) {
+      if ((r['shop_id'] ?? LocalDb.defaultShopId) != shopId) continue;
+      if ((r['barcode'] ?? '').toString() == b) {
+        return Product.fromMap(Map<String, dynamic>.from(r));
+      }
+    }
+    return null;
+  }
+
+  /// 按编码查找（编码为空一律不算重复，返回 null）
+  /// excludeId：编辑时排除自己
+  static Future<Product?> findByCode(String shopId, String? code,
+      {String? excludeId}) async {
+    final c = (code ?? '').trim();
+    if (c.isEmpty) return null;
+    for (final r in LocalDb.I.rows('products')) {
+      if ((r['shop_id'] ?? LocalDb.defaultShopId) != shopId) continue;
+      if (r['is_active'] == false) continue;
+      if ((r['id'] ?? '').toString() == (excludeId ?? '')) continue;
+      if ((r['code'] ?? '').toString().trim() == c) {
+        return Product.fromMap(Map<String, dynamic>.from(r));
+      }
+    }
+    return null;
+  }
+
+  static Future<Product> create(String shopId, dynamic p) async {
+    final Map<String, dynamic> data = p is Product
+        ? p.toInsert(shopId)
+        : <String, dynamic>{
+            ...Map<String, dynamic>.from(p as Map),
+            'shop_id': shopId,
+          };
+    data['shop_id'] ??= shopId;
+    data['stock'] ??= 0;
+    data['is_active'] ??= true;
+    final row = await LocalDb.I.insert('products', data);
     return Product.fromMap(row);
   }
 
-  static Future<void> create(String shopId, Map<String, dynamic> data) async {
-    await db.from('products').insert({...data, 'shop_id': shopId});
-  }
-
   static Future<void> update(String id, Map<String, dynamic> data) async {
-    await db.from('products').update(data).eq('id', id);
+    data['updated_at'] = LocalDb.nowIso();
+    await LocalDb.I.update('products', id, data);
   }
 
   static Future<void> remove(String id) async {
-    await db.from('products').update({'is_active': false}).eq('id', id);
+    await LocalDb.I.update('products', id, {'is_active': false});
   }
 
-  /// 扫码/搜索按条码找商品
-  static Future<Product?> findByBarcode(String shopId, String barcode) async {
-    final rows = await db
-        .from('products')
-        .select()
-        .eq('shop_id', shopId)
-        .eq('barcode', barcode)
-        .limit(1);
-    final list = rows as List;
-    if (list.isEmpty) return null;
-    return Product.fromMap(list.first as Map<String, dynamic>);
-  }
-
-  /// 库存预警商品
   static Future<List<Product>> lowStock(String shopId) async {
-    final rows = await db
-        .from('products')
-        .select()
-        .eq('shop_id', shopId)
-        .eq('is_active', true)
-        .order('stock');
-    return (rows as List)
-        .map((e) => Product.fromMap(e as Map<String, dynamic>))
-        .where((p) => p.isLowStock)
-        .toList();
+    final all = await list(shopId);
+    final rows = all.where((p) => p.isLowStock).toList();
+    rows.sort((a, b) => a.stock.compareTo(b.stock));
+    return rows;
   }
 }

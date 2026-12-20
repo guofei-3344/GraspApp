@@ -23,6 +23,8 @@ class Fmt {
       d == null ? '' : DateFormat('yyyy-MM-dd HH:mm').format(d);
 
   static String day(DateTime d) => DateFormat('MM-dd').format(d);
+  /// shi:fen
+  static String hm(DateTime d) => DateFormat('HH:mm').format(d);
 
   static double toD(dynamic v) {
     if (v == null) return 0;

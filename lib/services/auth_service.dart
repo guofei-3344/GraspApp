@@ -1,18 +1,17 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
-
+/// 本地单机版登录服务：不需要账号，永远视为已登录。
+/// 页面里原本调用 signOut / currentUser.email 的地方仍可正常工作。
 class AuthService {
-  static SupabaseClient get db => Supabase.instance.client;
+  static const String localEmail = '本地账套';
 
-  static User? get currentUser => db.auth.currentUser;
-  static bool get isLoggedIn => currentUser != null;
+  static bool get isLoggedIn => true;
 
-  static Future<AuthResponse> signIn(String email, String password) =>
-      db.auth.signInWithPassword(email: email, password: password);
+  /// 本地版没有真实用户对象，返回 null 由页面兜底显示。
+  static dynamic get currentUser => null;
 
-  static Future<AuthResponse> signUp(String email, String password) =>
-      db.auth.signUp(email: email, password: password);
+  static Future<void> signOut() async {}
 
-  static Future<void> signOut() => db.auth.signOut();
+  /// 本地版无需注册/登录，直接成功
+  static Future<dynamic> signIn(String email, String password) async => null;
 
-  static Stream<AuthState> get onAuthChange => db.auth.onAuthStateChange;
+  static Future<dynamic> signUp(String email, String password) async => null;
 }

@@ -1,18 +1,23 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
-import '../services/auth_service.dart';
+import '../services/bill_service.dart';
+import '../services/partner_service.dart';
+import '../services/product_service.dart';
 import '../services/shop_service.dart';
-import 'login_page.dart';
+import '../utils/format.dart';
 import 'setup_page.dart';
 import 'product_list_page.dart';
 import 'bill_list_page.dart';
-import 'bill_create_page.dart';
 import 'stock_page.dart';
 import 'report_page.dart';
+import 'partner_list_page.dart';
+import 'combo_page.dart';
 import 'settings_page.dart';
+import '../services/update_service.dart';
+import '../services/local_db.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
-
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -22,123 +27,799 @@ class _HomePageState extends State<HomePage> {
   Map<String, dynamic>? _shop;
   String? _err;
 
+  double _todaySale = 0;
+  double _todayPurchase = 0;
+  double _lastSale = 0;
+  double _lastPurchase = 0;
+  double _lastReturn = 0;
+  int _partnerCount = 0;
+  int _productCount = 0;
+  int _lowStockCount = 0;
+  int _tab = 0;
+
+  StreamSubscription<bool>? _syncSub;
   @override
   void initState() {
     super.initState();
     _load();
+    _loadVer();
+    // 后台云同步拉回新数据后，首页自动刷新一次
+    _syncSub = LocalDb.I.dataChanged.listen((_) {
+      if (mounted) _load();
+    });
+  }
+
+  @override
+  void dispose() {
+    _syncSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
+    if (mounted) setState(() => _loading = true);
     try {
       _shop = await ShopService.myShop();
       _err = null;
+      if (_shop != null) await _loadStats();
     } catch (e) {
-      _err = '$e';
+      _err = e.toString();
     }
     if (mounted) setState(() => _loading = false);
   }
 
-  Future<void> _logout() async {
-    await AuthService.signOut();
-    if (!mounted) return;
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const LoginPage()),
-      (_) => false,
-    );
+  Future<void> _loadStats() async {
+    try {
+      final shopId = await ShopService.requireShopId();
+      final today = DateTime.now();
+      final start = DateTime(today.year, today.month, today.day);
+
+      final todayBills =
+          await BillService.list(shopId, from: start, limit: 500);
+      double s = 0, p = 0;
+      for (final b in todayBills) {
+        if (b.status == 'void') continue;
+        if (b.isSale) {
+          s += b.totalAmount;
+        } else if (b.type == 'purchase') {
+          p += b.totalAmount;
+        }
+      }
+      final all = await BillService.list(shopId, limit: 500);
+      double ls = 0, lp = 0, lr = 0;
+      for (final b in all) {
+        if (b.status == 'void') continue;
+        if (b.isSale) {
+          if (ls == 0) ls = b.totalAmount;
+        } else if (b.type == 'purchase') {
+          if (lp == 0) lp = b.totalAmount;
+        }
+        if (b.type == 'return' && lr == 0) lr = b.totalAmount;
+      }
+
+      final partners = await PartnerService.list(shopId);
+      final products = await ProductService.list(shopId);
+      final low = await ProductService.lowStock(shopId);
+
+      if (!mounted) return;
+      setState(() {
+        _todaySale = s;
+        _todayPurchase = p;
+        _lastSale = ls;
+        _lastPurchase = lp;
+        _lastReturn = lr;
+        _partnerCount = partners.length;
+        _productCount = products.length;
+        _lowStockCount = low.length;
+      });
+    } catch (_) {}
   }
 
-  void _go(Widget page) async {
+  Future<void> _go(Widget page) async {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
-    _load();
+    if (mounted) _load();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-
+    if (_loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     if (_err != null) {
       return Scaffold(
-        appBar: AppBar(title: const Text('出错了'), actions: [
-          IconButton(onPressed: _logout, icon: const Icon(Icons.logout)),
-        ]),
-        body: Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_err!))),
+        appBar: AppBar(title: const Text('出错了')),
+        body: Center(
+            child:
+                Padding(padding: const EdgeInsets.all(24), child: Text(_err!))),
       );
     }
-
     final shop = _shop;
-    if (shop == null) {
-      return const SetupPage();
-    }
-
-    final tiles = <_Tile>[
-      _Tile('开销售单', Icons.point_of_sale, const Color(0xFF0F62FE), () => _go(const BillCreatePage(type: 'sale'))),
-      _Tile('采购入库', Icons.arrow_downward, const Color(0xFF16A34A), () => _go(const BillCreatePage(type: 'purchase'))),
-      _Tile('单据查询', Icons.receipt_long, const Color(0xFF7C3AED), () => _go(const BillListPage())),
-      _Tile('商品档案', Icons.inventory_2_outlined, const Color(0xFFEA580C), () => _go(const ProductListPage())),
-      _Tile('库存查询', Icons.warehouse_outlined, const Color(0xFF0891B2), () => _go(const StockPage())),
-      _Tile('经营报表', Icons.bar_chart, const Color(0xFFDB2777), () => _go(const ReportPage())),
-    ];
+    if (shop == null) return const SetupPage();
 
     return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(shop['name']?.toString() ?? '我的店铺', style: const TextStyle(fontSize: 18)),
-            Text(AuthService.currentUser?.email ?? '', style: const TextStyle(fontSize: 11)),
-          ],
+      backgroundColor: const Color(0xFFF1F4F9),
+      body: SafeArea(
+        bottom: false,
+        child: RefreshIndicator(
+          onRefresh: _load,
+          child: _tab == 0 ? _homeBody(shop) : _simpleTab(),
         ),
-        actions: [
-          IconButton(tooltip: '设置', icon: const Icon(Icons.settings), onPressed: () => _go(const SettingsPage())),
-          IconButton(tooltip: '退出', icon: const Icon(Icons.logout), onPressed: _logout),
+      ),
+      bottomNavigationBar: _navBar(),
+    );
+  }
+
+  /// 首页主体
+  Widget _homeBody(Map<String, dynamic> shop) {
+    final shopName = shop['name']?.toString() ?? '我的店铺';
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 16),
+      children: [
+        _headerCard(shopName),
+        _searchBar(),
+        _quickGrid(),
+        _statCards(),
+      ],
+    );
+  }
+
+  /// 顶部渐变头卡
+  Widget _headerCard(String shopName) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFFE11D2E), Color(0xFFFF4D4F)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.storefront, color: Colors.white, size: 18),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  shopName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700),
+                ),
+              ),
+              InkWell(
+                onTap: () => _go(const SettingsPage()),
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.20),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.settings, color: Colors.white, size: 13),
+                      SizedBox(width: 3),
+                      Text('设置',
+                          style: TextStyle(color: Colors.white, fontSize: 11)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _headerMetric('今日销售', _todaySale, Icons.trending_up),
+              ),
+              Container(
+                width: 1,
+                height: 30,
+                color: Colors.white.withOpacity(0.28),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: _headerMetric(
+                    '今日进货', _todayPurchase, Icons.shopping_bag_outlined),
+              ),
+            ],
+          ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: _load,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
+    );
+  }
+
+  Widget _headerMetric(String label, double value, IconData icon) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
           children: [
-            const SizedBox(height: 8),
-            GridView.count(
-              crossAxisCount: 3,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
-              children: tiles.map((t) {
-                return InkWell(
-                  onTap: t.onTap,
-                  borderRadius: BorderRadius.circular(14),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: t.color.withOpacity(0.08),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: t.color.withOpacity(0.25)),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(t.icon, color: t.color, size: 30),
-                        const SizedBox(height: 8),
-                        Text(t.label, style: TextStyle(color: t.color, fontWeight: FontWeight.w600, fontSize: 13)),
-                      ],
-                    ),
-                  ),
-                );
-              }).toList(),
+            Icon(icon, color: Colors.white.withOpacity(0.85), size: 13),
+            const SizedBox(width: 4),
+            Text(label,
+                style: TextStyle(
+                    color: Colors.white.withOpacity(0.85), fontSize: 11)),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '¥' + Fmt.money(value),
+          style: const TextStyle(
+              color: Colors.white, fontSize: 21, fontWeight: FontWeight.w700),
+        ),
+      ],
+    );
+  }
+
+  /// 搜索框
+  Widget _searchBar() {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      height: 42,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(21),
+      ),
+      child: InkWell(
+        onTap: () => _go(const ProductListPage()),
+        child: Row(
+          children: [
+            Icon(Icons.search, size: 19, color: Colors.grey.shade500),
+            const SizedBox(width: 8),
+            Text(
+              '找商品、查库存、找功能',
+              style: TextStyle(fontSize: 13, color: Colors.grey.shade400),
             ),
           ],
         ),
       ),
     );
   }
+
+  /// 快捷功能网格
+  Widget _quickGrid() {
+    final items = <_Quick>[
+      _Quick('销售单', Icons.receipt_long, const Color(0xFFE11D2E), '销售单据查询',
+          () => _go(const BillListPage(type: 'sale'))),
+      _Quick(
+          '销售退货单',
+          Icons.assignment_return_outlined,
+          const Color(0xFFF97316),
+          '最近退货:¥' + Fmt.money(_lastReturn),
+          () => _go(const BillListPage(type: 'return'))),
+      _Quick(
+          '采购单',
+          Icons.shopping_cart_outlined,
+          const Color(0xFFD97706),
+          '最近进货:¥' + Fmt.money(_lastPurchase),
+          () => _go(const BillListPage(type: 'purchase'))),
+      _Quick(
+          '客户',
+          Icons.people_outline,
+          const Color(0xFFDC2626),
+          '客户总数:' + _partnerCount.toString(),
+          () => _go(const PartnerListPage())),
+      _Quick(
+          '商品',
+          Icons.inventory_2_outlined,
+          const Color(0xFFF43F5E),
+          '商品总数:' + _productCount.toString(),
+          () => _go(const ProductListPage())),
+      _Quick(
+          '库存查询',
+          Icons.warehouse_outlined,
+          const Color(0xFFE11D2E),
+          '预警:' + _lowStockCount.toString() + '种',
+          () => _go(const StockPage())),
+      _Quick('经营报表', Icons.bar_chart, const Color(0xFFB91C1C), '销售统计分析',
+          () => _go(const ReportPage())),
+      _Quick('设置', Icons.settings_outlined, const Color(0xFF64748B), '店铺与账号',
+          () => _go(const SettingsPage())),
+    ];
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      padding: const EdgeInsets.fromLTRB(6, 12, 6, 6),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 8, bottom: 6),
+            child: Row(
+              children: [
+                Container(
+                  width: 3,
+                  height: 13,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE11D2E),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const Text('快捷功能',
+                    style:
+                        TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              ],
+            ),
+          ),
+          GridView.count(
+            crossAxisCount: 3,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            childAspectRatio: 0.92,
+            mainAxisSpacing: 4,
+            crossAxisSpacing: 4,
+            children: items.map(_quickTile).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _quickTile(_Quick q) {
+    return InkWell(
+      onTap: q.onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: q.color.withOpacity(0.10),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(q.icon, color: q.color, size: 23),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            q.label,
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            q.sub,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 9.5, color: Colors.grey.shade500),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 统计卡
+  Widget _statCards() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: _statCard(
+              '客户总数',
+              _partnerCount.toString(),
+              '个客户',
+              Icons.people_alt_outlined,
+              const Color(0xFF0891B2),
+              () => _go(const PartnerListPage()),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: _statCard(
+              '商品总数',
+              _productCount.toString(),
+              '种商品',
+              Icons.inventory_2_outlined,
+              const Color(0xFFDB2777),
+              () => _go(const ProductListPage()),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: _statCard(
+              '库存预警',
+              _lowStockCount.toString(),
+              '种待补货',
+              Icons.warning_amber_rounded,
+              const Color(0xFFEA580C),
+              () => _go(const StockPage()),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statCard(String title, String value, String unit, IconData icon,
+      Color color, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 11, 10, 11),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 14, color: color),
+                const SizedBox(width: 4),
+                Text(title,
+                    style:
+                        TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              value,
+              style: TextStyle(
+                  fontSize: 20, fontWeight: FontWeight.w700, color: color),
+            ),
+            Text(unit,
+                style: TextStyle(fontSize: 10, color: Colors.grey.shade500)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _simpleTab() {
+    final pages = <Widget>[
+      const SizedBox.shrink(),
+      const PartnerListPage(),
+      const ProductListPage(),
+      _comboPage(),
+      _minePage(),
+    ];
+    if (_tab <= 0 || _tab >= pages.length) return const SizedBox.shrink();
+    return pages[_tab];
+  }
+
+  /// 套餐（组合商品打包销售）
+  Widget _comboPage() {
+    return const ComboPage();
+  }
+
+  /// 我的
+  Widget _minePage() {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF1F4F9),
+      appBar: AppBar(
+        title: const Text('我的'),
+        backgroundColor: Colors.white,
+        elevation: 0,
+        foregroundColor: const Color(0xFF0F172A),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                const CircleAvatar(
+                  radius: 24,
+                  backgroundColor: Color(0xFFE11D2E),
+                  child: Icon(Icons.storefront, color: Colors.white),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _shop?['name']?.toString() ?? '我的店铺',
+                        style: const TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '商品 ${_productCount} 种 · 客户 ${_partnerCount} 个',
+                        style: TextStyle(
+                            fontSize: 11.5, color: Colors.grey.shade600),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          _mineTile(
+              Icons.people_outline, '客户管理', () => _go(const PartnerListPage())),
+          _mineTile(Icons.inventory_2_outlined, '商品档案',
+              () => _go(const ProductListPage())),
+          _mineTile(
+              Icons.warehouse_outlined, '库存查询', () => _go(const StockPage())),
+          _mineTile(Icons.bar_chart, '经营报表', () => _go(const ReportPage())),
+          _mineTile(
+              Icons.settings_outlined, '店铺设置', () => _go(const SettingsPage())),
+          _mineTile(
+            Icons.system_update_outlined,
+            '检查更新' + (_ver.isEmpty ? '' : '（v' + _ver + '）'),
+            _checkUpdate,
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ===== 在线更新 =====
+  String _ver = '';
+  bool _checking = false;
+
+  Future<void> _loadVer() async {
+    final v = await UpdateService.I.currentVersion();
+    if (!mounted) return;
+    setState(() => _ver = v);
+  }
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), duration: const Duration(seconds: 2)));
+  }
+
+  Future<void> _checkUpdate() async {
+    if (_checking) return;
+    setState(() => _checking = true);
+    _snack('正在检查更新…');
+    try {
+      final local = await UpdateService.I.currentVersion();
+      if (mounted) setState(() => _ver = local);
+      final info = await UpdateService.I.remoteInfo();
+      if (info == null) {
+        _snack('连不上更新服务器，请检查网络');
+        return;
+      }
+      final remote = (info['version'] ?? '').toString();
+      final url = (info['url'] ?? '').toString();
+      final note = (info['note'] ?? '').toString();
+      if (remote.isEmpty || url.isEmpty) {
+        _snack('云端版本信息不完整');
+        return;
+      }
+      if (!UpdateService.isNewer(remote, local)) {
+        _snack('已是最新版本 v' + local);
+        return;
+      }
+      if (!mounted) return;
+      final go = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (c) => AlertDialog(
+          title: Text('发现新版本 v' + remote),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('当前版本：v' + local, style: const TextStyle(fontSize: 13)),
+              if (note.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(note, style: const TextStyle(fontSize: 13)),
+              ],
+              const SizedBox(height: 10),
+              const Text('下载完成后会弹出安装界面，点「安装」即可完成升级。',
+                  style: TextStyle(fontSize: 12, color: Colors.grey)),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('以后再说')),
+            FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('立即更新')),
+          ],
+        ),
+      );
+      if (go != true) return;
+      final ok = await UpdateService.I.canInstall();
+      if (!ok) {
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('需要先开启安装权限'),
+            content: const Text(
+                '系统需要您允许本应用「安装未知应用」，否则下载完也装不上。\n\n点「去开启」后会跳到设置页，把开关打开，再回来点一次「检查更新」即可。',
+                style: TextStyle(fontSize: 13)),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(c), child: const Text('取消')),
+              FilledButton(
+                  onPressed: () {
+                    Navigator.pop(c);
+                    UpdateService.I.requestInstallPermission();
+                  },
+                  child: const Text('去开启')),
+            ],
+          ),
+        );
+        return;
+      }
+      if (!mounted) return;
+      final prog = ValueNotifier<String>('准备下载…');
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (c) => AlertDialog(
+          title: const Text('正在更新'),
+          content: ValueListenableBuilder<String>(
+            valueListenable: prog,
+            builder: (_, v, __) =>
+                Text(v, style: const TextStyle(fontSize: 13)),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c), child: const Text('隐藏')),
+          ],
+        ),
+      ).then((_) {});
+      UpdateService.I.onProgress((pct, msg) {
+        var t = msg.isEmpty ? '正在下载…' : msg;
+        if (pct > 0 && pct < 100) {
+          t = '正在下载 ' + pct.toString() + '%';
+        }
+        if (!mounted || !prog.hasListeners) return;
+        prog.value = t;
+      });
+      await UpdateService.I.downloadAndInstall(url);
+      await Future<void>.delayed(const Duration(seconds: 1));
+      final n = prog.value;
+      if (mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      if (n.contains('%')) {
+        _snack('下载完成，正在拉起安装界面…');
+      } else {
+        _snack(n);
+      }
+    } catch (e) {
+      try {
+        if (mounted) Navigator.of(context, rootNavigator: true).pop();
+      } catch (_) {}
+      _snack('更新失败：' + e.toString());
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  Widget _mineTile(IconData icon, String label, VoidCallback onTap) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: ListTile(
+        onTap: onTap,
+        leading: Icon(icon, size: 20, color: const Color(0xFFE11D2E)),
+        title: Text(label, style: const TextStyle(fontSize: 13.5)),
+        trailing:
+            Icon(Icons.chevron_right, size: 18, color: Colors.grey.shade400),
+        dense: true,
+      ),
+    );
+  }
+
+  Widget _placeholderPage(String title, String desc, IconData icon) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF1F4F9),
+      appBar: AppBar(
+        title: Text(title),
+        backgroundColor: Colors.white,
+        elevation: 0,
+        foregroundColor: const Color(0xFF0F172A),
+      ),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 56, color: Colors.grey.shade300),
+              const SizedBox(height: 12),
+              Text(desc,
+                  textAlign: TextAlign.center,
+                  style:
+                      TextStyle(fontSize: 12.5, color: Colors.grey.shade600)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 底部导航
+  Widget _navBar() {
+    final items = <_NavItem>[
+      _NavItem('首页', Icons.home_rounded, Icons.home_outlined),
+      _NavItem('客户', Icons.people_rounded, Icons.people_outline),
+      _NavItem('商品', Icons.inventory_2_rounded, Icons.inventory_2_outlined),
+      _NavItem('套餐', Icons.card_giftcard_rounded, Icons.card_giftcard_outlined),
+      _NavItem('我的', Icons.person_rounded, Icons.person_outline),
+    ];
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border(top: BorderSide(color: Colors.grey.shade200)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 56,
+          child: Row(
+            children: items.asMap().entries.map((e) {
+              final i = e.key;
+              final it = e.value;
+              final active = _tab == i;
+              final color =
+                  active ? const Color(0xFFE11D2E) : Colors.grey.shade500;
+              return Expanded(
+                child: InkWell(
+                  onTap: () => setState(() => _tab = i),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(active ? it.activeIcon : it.icon,
+                          size: 22, color: color),
+                      const SizedBox(height: 2),
+                      Text(it.label,
+                          style: TextStyle(
+                              fontSize: 10.5,
+                              color: color,
+                              fontWeight:
+                                  active ? FontWeight.w600 : FontWeight.w400)),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
-class _Tile {
+class _Quick {
   final String label;
   final IconData icon;
   final Color color;
+  final String sub;
   final VoidCallback onTap;
-  _Tile(this.label, this.icon, this.color, this.onTap);
+  _Quick(this.label, this.icon, this.color, this.sub, this.onTap);
+}
+
+class _NavItem {
+  final String label;
+  final IconData activeIcon;
+  final IconData icon;
+  _NavItem(this.label, this.activeIcon, this.icon);
 }

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../services/local_db.dart';
 import '../services/shop_service.dart';
 import '../services/report_service.dart';
 
@@ -53,28 +53,38 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   Future<List<Map<String, dynamic>>> _loadTopProducts(String shopId) async {
-    final db = Supabase.instance.client;
     final now = DateTime.now();
     final start = DateTime(now.year, now.month, now.day)
         .subtract(Duration(days: _days - 1));
-    final rows = await db
-        .from('bill_items')
-        .select('product_name, unit, qty, amount, bills!inner(shop_id, type, status, created_at)')
-        .eq('bills.shop_id', shopId)
-        .eq('bills.type', 'sale')
-        .eq('bills.status', 'done')
-        .gte('bills.created_at', start.toIso8601String());
+
+    // 1) 找出时间窗口内该店铺所有有效销售单
+    final billIds = <String>{};
+    for (final b in LocalDb.I.rows('bills')) {
+      if (b['shop_id'] != shopId) continue;
+      if (b['type'] != 'sale') continue;
+      if (b['status'] != 'done') continue;
+      final t = DateTime.tryParse('${b['created_at']}');
+      if (t == null || t.isBefore(start)) continue;
+      billIds.add('${b['id']}');
+    }
+
+    // 2) 遍历明细，按商品名聚合数量与金额
     final agg = <String, Map<String, dynamic>>{};
-    for (final r in rows as List) {
-      final name = '${r['product_name']}';
-      final unit = '${r['unit'] ?? ''}';
-      final qty = (r['qty'] as num?)?.toDouble() ?? 0;
-      final amt = (r['amount'] as num?)?.toDouble() ?? 0;
-      final cur = agg[name] ?? {'name': name, 'unit': unit, 'qty': 0.0, 'amount': 0.0};
+    for (final it in LocalDb.I.rows('bill_items')) {
+      if (!billIds.contains('${it['bill_id']}')) continue;
+      final pid = '${it['product_id']}';
+      final prod = LocalDb.I.findById('products', pid);
+      final name = '${it['product_name'] ?? prod?['name'] ?? '未知商品'}';
+      final unit = '${it['unit'] ?? prod?['unit'] ?? ''}';
+      final qty = LocalDb.toD(it['qty']);
+      final amt = LocalDb.toD(it['amount']);
+      final cur = agg[name] ??
+          <String, dynamic>{'name': name, 'unit': unit, 'qty': 0.0, 'amount': 0.0};
       cur['qty'] = (cur['qty'] as double) + qty;
       cur['amount'] = (cur['amount'] as double) + amt;
       agg[name] = cur;
     }
+
     final list = agg.values.toList()
       ..sort((a, b) => (b['amount'] as double).compareTo(a['amount'] as double));
     return list.take(10).toList();
@@ -137,46 +147,98 @@ class _ReportPageState extends State<ReportPage> {
   }
 
   Widget _dashCards() {
-    final widgets = <Widget>[
-      _statCard('今日销售额', '¥${_money(_dash['todaySales'] ?? 0)}', Colors.blue),
-      _statCard('今日采购额', '¥${_money(_dash['todayPurchases'] ?? 0)}', Colors.orange),
-      _statCard('库存市值', '¥${_money(_dash['stockValue'] ?? 0)}', Colors.green),
-      _statCard('在售商品', '${_dash['productCount'] ?? 0} 种', Colors.purple),
-    ];
-    return GridView.count(
-      crossAxisCount: 2,
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      mainAxisSpacing: 10,
-      crossAxisSpacing: 10,
-      childAspectRatio: 1.75,
-      children: widgets,
+    return Column(
+      children: [
+        _metricRow(
+          title: '销售额',
+          values: [
+            _money(_dash['todaySales'] ?? 0),
+            _money(_dash['monthSales'] ?? 0),
+            _money(_dash['yearSales'] ?? 0),
+          ],
+          color: const Color(0xFFE11D2E),
+        ),
+        const SizedBox(height: 10),
+        _metricRow(
+          title: '采购额',
+          values: [
+            _money(_dash['todayPurchases'] ?? 0),
+            _money(_dash['monthPurchases'] ?? 0),
+            _money(_dash['yearPurchases'] ?? 0),
+          ],
+          color: const Color(0xFFEA580C),
+        ),
+        const SizedBox(height: 10),
+        _metricRow(
+          title: '盈利',
+          values: [
+            _money(_dash['todayProfit'] ?? 0),
+            _money(_dash['monthProfit'] ?? 0),
+            _money(_dash['yearProfit'] ?? 0),
+          ],
+          color: const Color(0xFF16A34A),
+        ),
+      ],
     );
   }
 
-  Widget _statCard(String label, String value, Color color) {
+  /// 一组指标：标题 + 今日/本月/本年 三个数字
+  Widget _metricRow({
+    required String title,
+    required List<String> values,
+    required Color color,
+  }) {
+    const labels = ['今日', '本月', '本年'];
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.08),
+        color: color.withOpacity(0.07),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withOpacity(0.25)),
+        border: Border.all(color: color.withOpacity(0.22)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Text(label, style: TextStyle(fontSize: 12, color: color)),
-          const SizedBox(height: 6),
           Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            title,
             style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
               color: color,
             ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: List.generate(3, (i) {
+              return Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      labels[i],
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.grey.shade600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        '¥${values[i]}',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: color,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
           ),
         ],
       ),
