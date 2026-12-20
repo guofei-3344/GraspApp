@@ -22,6 +22,8 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.amap.api.location.AMapLocationClient
+import com.amap.api.location.AMapLocationClientOption
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.MapView
@@ -56,6 +58,8 @@ class MapPickActivity : Activity() {
     private var searchEdit: EditText? = null
     private var searchBtn: Button? = null
     private var locating = false
+    private var locClient: AMapLocationClient? = null
+    private var hasInitCoord = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -178,17 +182,34 @@ class MapPickActivity : Activity() {
 
         val lat = intent.getDoubleExtra(EXTRA_LAT, Double.NaN)
         val lng = intent.getDoubleExtra(EXTRA_LNG, Double.NaN)
-        if (!lat.isNaN() && !lng.isNaN()) {
+        hasInitCoord = !lat.isNaN() && !lng.isNaN()
+        if (hasInitCoord) {
             moveMap(lat, lng)
         } else {
-            // \u672a\u4f20\u5165\u5750\u6807\uff1a\u5148\u7528\u5b9e\u65f6\u5b9a\u4f4d\uff0c\u5931\u8d25\u7528\u961c\u9633\u9ed8\u8ba4\u5750\u6807
-            moveMap(DEFAULT_LAT, DEFAULT_LNG)
+            // 方案A：有地址优先按地址搜；无地址直接用手机实时位置（不先落阜阳默认点）
             val initAddr = intent.getStringExtra(EXTRA_ADDR)?.trim() ?: ""
             if (initAddr.isNotEmpty()) {
+                moveMap(DEFAULT_LAT, DEFAULT_LNG)
                 searchEdit?.setText(initAddr)
-                doSearch()
+                doSearch(allowRealtimeFallback = true)
             } else {
-                startRealtimeLocation()
+                // 无地址：先试实时定位；定位开关关着/无权限时才兜底阜阳默认点
+                val locEnabled = try {
+                    val lm0 = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+                    lm0.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                        lm0.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+                } catch (_: Throwable) { false }
+                val permOk = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                    checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                if (locEnabled && permOk) {
+                    startRealtimeLocation()
+                } else if (locEnabled && !permOk) {
+                    // 开立即申请权限，申请结果回来后会调 startRealtimeLocation()
+                    startRealtimeLocation()
+                } else {
+                    // 定位开关没开：兜底默认点（确认时会被 isStillAtDefault 拦住）
+                    moveMap(DEFAULT_LAT, DEFAULT_LNG)
+                }
             }
         }
     }
@@ -205,13 +226,12 @@ class MapPickActivity : Activity() {
         }
     }
 
-    /** \u5b9e\u65f6\u5b9a\u4f4d\uff08Android \u7cfb\u7edf LocationManager\uff09\uff0c\u4e0a\u79fb\u5730\u56fe\u5230\u5f53\u524d\u4f4d\u7f6e */
+    /** 实时定位：改用高德 AMapLocationClient（综合 WiFi/基站/GPS 并纠偏） */
     private fun startRealtimeLocation() {
         if (locating) return
         val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!fine && !coarse) {
-            // \u52a8\u6001\u7533\u8bf7\u5b9a\u4f4d\u6743\u9650
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 requestPermissions(arrayOf(
                     Manifest.permission.ACCESS_FINE_LOCATION,
@@ -221,57 +241,48 @@ class MapPickActivity : Activity() {
         }
         locating = true
         try {
-            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-            val enabled = lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
-                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
-            if (!enabled) {
-                locating = false
-                return
+            if (locClient == null) {
+                AMapLocationClient.updatePrivacyShow(this, true, true)
+                AMapLocationClient.updatePrivacyAgree(this, true)
+                locClient = AMapLocationClient(getApplicationContext())
             }
-            // \u5148\u8bfb\u6700\u540e\u5df2\u77e5\u4f4d\u7f6e\uff0c\u6709\u5c31\u5148\u8df3\u8fc7\u53bb
-            var best: Location? = null
-            for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
-                try {
-                    val loc = lm.getLastKnownLocation(p)
-                    if (loc != null && (best == null || loc.accuracy < best!!.accuracy)) best = loc
-                } catch (_: Throwable) {}
-            }
-            if (best != null) {
-                moveMap(best!!.latitude, best!!.longitude)
-            }
-            // \u518d\u8bf7\u6c42\u4e00\u4e2a\u65b0\u4f4d\u7f6e\uff0c\u6709\u66f4\u65b0\u5c31\u8ddf\u7740\u8dd1
-            val listener = object : LocationListener {
-                override fun onLocationChanged(location: Location) {
-                    moveMap(location.latitude, location.longitude)
-                    stopLocation(lm, this)
+            val client = locClient!!
+            client.setLocationListener { loc ->
+                if (loc == null) {
+                    Log.e("GraspLite", "amap loc null")
+                    stopAmapLocation()
+                    return@setLocationListener
                 }
-                override fun onStatusChanged(provider: String, status: Int, extras: Bundle?) {}
-                override fun onProviderEnabled(provider: String) {}
-                override fun onProviderDisabled(provider: String) {}
+                if (loc.errorCode == 0 && loc.latitude != 0.0 && loc.longitude != 0.0) {
+                    Log.e("GraspLite", "amap loc ok " + loc.latitude + "," + loc.longitude +
+                        " acc=" + loc.accuracy + " type=" + loc.locationType)
+                    moveMap(loc.latitude, loc.longitude)
+                } else {
+                    Log.e("GraspLite", "amap loc err " + loc.errorCode + " " + loc.locationDetail)
+                }
+                stopAmapLocation()
             }
-            try {
-                val provider = if (fine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER))
-                    LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
-                lm.requestLocationUpdates(provider, 2000L, 5f, listener, Looper.getMainLooper())
-                // 8\u79d2\u540e\u6ca1\u4f4d\u7f6e\u5c31\u505c\u6b62
-                window.decorView.postDelayed({
-                    try { lm.removeUpdates(listener) } catch (_: Throwable) {}
-                    locating = false
-                }, 8000L)
-            } catch (t: Throwable) {
-                Log.e("GraspLite", "requestLocationUpdates failed", t)
-                locating = false
-            }
+            val opt = AMapLocationClientOption()
+            opt.locationMode = AMapLocationClientOption.AMapLocationMode.Hight_Accuracy
+            opt.isOnceLocation = true
+            opt.isOnceLocationLatest = true
+            opt.isNeedAddress = false
+            opt.setHttpTimeOut(8000L)
+            client.setLocationOption(opt)
+            client.startLocation()
+            // 10 \u79d2\u5151\u5e95\uff1a\u62ff\u4e0d\u5230\u5c31\u653e\u5f03\uff0c\u4fdd\u7559\u961c\u9633\u9ed8\u8ba4\u70b9
+            window.decorView.postDelayed({ stopAmapLocation() }, 10000L)
         } catch (t: Throwable) {
-            Log.e("GraspLite", "startRealtimeLocation failed", t)
+            Log.e("GraspLite", "startRealtimeLocation(amap) failed", t)
             locating = false
         }
     }
 
-    private fun stopLocation(lm: LocationManager, listener: LocationListener) {
-        try { lm.removeUpdates(listener) } catch (_: Throwable) {}
+    private fun stopAmapLocation() {
+        try { locClient?.stopLocation() } catch (_: Throwable) {}
         locating = false
     }
+
 
     override fun onRequestPermissionsResult(
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -285,7 +296,7 @@ class MapPickActivity : Activity() {
     }
 
     /** \u8f93\u5165\u6587\u5b57\u5730\u5740 \u2192 \u5730\u56fe\u5b9a\u4f4d\u5230\u8be5\u5730\u5740 */
-    private fun doSearch() {
+    private fun doSearch(allowRealtimeFallback: Boolean = false) {
         val text = searchEdit?.text?.toString()?.trim() ?: ""
         if (text.isEmpty()) return
         try {
@@ -309,18 +320,18 @@ class MapPickActivity : Activity() {
                         }
                     }
                     // \u5730\u533a\u540d\u5730\u5740\u641c\u4e0d\u5230\uff1a\u9000\u4e00\u6b65\u6309 POI \u5173\u952e\u8bcd\u641c
-                    poiSearchFallback(text)
+                    poiSearchFallback(text, allowRealtimeFallback)
                 }
             })
             val query = GeocodeQuery(text, "")
             geocodeSearch.getFromLocationNameAsyn(query)
         } catch (t: Throwable) {
             Log.e("GraspLite", "doSearch failed", t)
-            poiSearchFallback(text)
+            poiSearchFallback(text, allowRealtimeFallback)
         }
     }
 
-    private fun poiSearchFallback(text: String) {
+    private fun poiSearchFallback(text: String, allowRealtimeFallback: Boolean = false) {
         try {
             val poiSearch = PoiSearch(this, PoiSearch.Query(text, "", ""))
             poiSearch.setOnPoiSearchListener(object : PoiSearch.OnPoiSearchListener {
@@ -329,22 +340,36 @@ class MapPickActivity : Activity() {
                         val items = result.pois
                         if (items != null && items.isNotEmpty()) {
                             val ll = items[0].latLonPoint
-                            if (ll != null) moveMap(ll.latitude, ll.longitude)
+                            if (ll != null) {
+                                moveMap(ll.latitude, ll.longitude)
+                                return
+                            }
                         }
                     }
+                    if (allowRealtimeFallback) startRealtimeLocation()
                 }
                 override fun onPoiItemSearched(poiItem: com.amap.api.services.core.PoiItem?, rCode: Int) {}
             })
             poiSearch.searchPOIAsyn()
         } catch (t: Throwable) {
             Log.e("GraspLite", "poiSearchFallback failed", t)
+            if (allowRealtimeFallback) startRealtimeLocation()
         }
     }
+
+    /** 是否仍停在阜阳默认坐标（未定位到目标） */
+    private fun isStillAtDefault(target: LatLng): Boolean =
+        Math.abs(target.latitude - DEFAULT_LAT) < 0.0015 && Math.abs(target.longitude - DEFAULT_LNG) < 0.0015
 
     private fun confirmPick() {
         try {
             val target = aMap?.cameraPosition?.target
             if (target == null) {
+                finishWithCancel()
+                return
+            }
+            if (!hasInitCoord && isStillAtDefault(target)) {
+                Log.w("GraspLite", "confirmPick: still at default coord, refuse")
                 finishWithCancel()
                 return
             }
@@ -375,6 +400,9 @@ class MapPickActivity : Activity() {
     }
 
     override fun onDestroy() {
+        try { locClient?.stopLocation() } catch (_: Throwable) {}
+        try { locClient?.onDestroy() } catch (_: Throwable) {}
+        locClient = null
         super.onDestroy()
         try { mapView?.onDestroy() } catch (_: Throwable) {}
     }
