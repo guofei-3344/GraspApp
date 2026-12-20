@@ -1,0 +1,34 @@
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+.idea/
+.vscode/
+android/local.properties
+android/.gradle/
+android/app/debug/
+android/app/profile/
+android/app/release/
+ios/Pods/
+.DS_Store
+# CI 需要：android/app/grasp-debug.keystore 和 android/key.properties 必须提交
+# （它们是本机调试签名，密码为公开默认 android，非正式发布密钥）
+.bak_android/
+.ci_backup/
+*.bak
+*.bak[0-9]
+*.bak[0-9][0-9]
+*.orig
+*.del
+.trashed-*
+.fmtrashed-*
+third_party/
+apk/
+logs/
+build_log.txt
+flutter_01.log
+push-to-github.sh
