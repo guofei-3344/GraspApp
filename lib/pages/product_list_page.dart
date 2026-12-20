@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/local_db.dart';
 import '../models/product.dart';
 import '../services/shop_service.dart';
 import '../services/product_service.dart';
@@ -56,6 +57,13 @@ class _ProductListPageState extends State<ProductListPage> {
   void dispose() {
     _search.dispose();
     super.dispose();
+  }
+
+  /// 下拉刷新：先跟云端同步一次（顺带把本地改动推上去），
+  /// 再重读本地数据刷新界面。网络失败也不影响本地刷新。
+  Future<void> _refreshFromCloud() async {
+    await LocalDb.I.refreshFromCloud();
+    await _load();
   }
 
   Future<void> _load() async {
@@ -311,7 +319,7 @@ class _ProductListPageState extends State<ProductListPage> {
       return const Center(child: Text('还没有商品，点右下角新增'));
     }
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: _refreshFromCloud,
       child: ListView.builder(
         padding: const EdgeInsets.fromLTRB(8, 6, 8, 110),
         itemCount: items.length + 1,

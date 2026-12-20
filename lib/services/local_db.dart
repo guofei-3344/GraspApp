@@ -85,6 +85,53 @@ class LocalDb {
     }
   }
 
+  /// 手动/定时同步一次：先推本地未上传的改动，再拉云端。
+  /// 任何异常都不向外抛；返回值表示本次是否拉到云端新数据。
+  bool _syncing = false;
+  Timer? _autoSyncTimer;
+  bool _autoSyncStarted = false;
+  Future<bool> syncNow() async {
+    if (_syncing) return false;
+    _syncing = true;
+    try {
+      // 先把本机尚未上传的改动发出去，避免被云端旧数据覆盖
+      await _flushDirty();
+      final changed = await pullFromCloud();
+      if (changed) _dataChanged.add(true);
+      return changed;
+    } catch (e, s) {
+      debugPrint('[LocalDb] syncNow failed: ' + e.toString());
+      return false;
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  /// 下拉刷新用：同步一次云端后再让页面重读本地。
+  /// 网络失败也不报错，页面照样刷新本地数据。
+  Future<void> refreshFromCloud() async {
+    await syncNow();
+  }
+
+  /// 开始每 30 秒自动同步一次（App 在前台时）。
+  void startAutoSync({Duration interval = const Duration(seconds: 30)}) {
+    if (_autoSyncStarted) return;
+    _autoSyncStarted = true;
+    _autoSyncTimer?.cancel();
+    _autoSyncTimer = Timer.periodic(interval, (_) {
+      unawaited(syncNow());
+    });
+    debugPrint('[LocalDb] autoSync started, interval=' +
+        interval.inSeconds.toString() +
+        's');
+  }
+
+  void stopAutoSync() {
+    _autoSyncTimer?.cancel();
+    _autoSyncTimer = null;
+    _autoSyncStarted = false;
+  }
+
   /// 云端拉取完成后，界面可以订阅这个流来刷新自己。
   final StreamController<bool> _dataChanged = StreamController<bool>.broadcast();
   Stream<bool> get dataChanged => _dataChanged.stream;

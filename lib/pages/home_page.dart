@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../services/bill_service.dart';
 import '../services/partner_service.dart';
 import '../services/product_service.dart';
@@ -38,6 +39,7 @@ class _HomePageState extends State<HomePage> {
   int _tab = 0;
 
   StreamSubscription<bool>? _syncSub;
+  AppLifecycleListener? _lifeListener;
   @override
   void initState() {
     super.initState();
@@ -47,12 +49,28 @@ class _HomePageState extends State<HomePage> {
     _syncSub = LocalDb.I.dataChanged.listen((_) {
       if (mounted) _load();
     });
+    // 前台每 30 秒自动同步一次，不用重启 App 也能看到另一台手机的改动
+    LocalDb.I.startAutoSync();
+    // 从后台切回前台时立刻同步一次
+    _lifeListener = AppLifecycleListener(
+      onResume: () {
+        LocalDb.I.syncNow();
+      },
+    );
   }
 
   @override
   void dispose() {
+    _lifeListener?.dispose();
     _syncSub?.cancel();
     super.dispose();
+  }
+
+  /// 下拉刷新：先跟云端同步一次（顺带把本地改动推上去），
+  /// 再重读本地数据刷新界面。网络失败也不影响本地刷新。
+  Future<void> _refreshFromCloud() async {
+    await LocalDb.I.refreshFromCloud();
+    await _load();
   }
 
   Future<void> _load() async {
@@ -140,7 +158,7 @@ class _HomePageState extends State<HomePage> {
       body: SafeArea(
         bottom: false,
         child: RefreshIndicator(
-          onRefresh: _load,
+          onRefresh: _refreshFromCloud,
           child: _tab == 0 ? _homeBody(shop) : _simpleTab(),
         ),
       ),

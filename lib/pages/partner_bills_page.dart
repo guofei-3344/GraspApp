@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/local_db.dart';
 import '../models/bill.dart';
 import '../models/partner.dart';
 import '../services/bill_service.dart';
@@ -26,6 +27,13 @@ class _PartnerBillsPageState extends State<PartnerBillsPage> {
   void initState() {
     super.initState();
     _load();
+  }
+
+  /// 下拉刷新：先跟云端同步一次（顺带把本地改动推上去），
+  /// 再重读本地数据刷新界面。网络失败也不影响本地刷新。
+  Future<void> _refreshFromCloud() async {
+    await LocalDb.I.refreshFromCloud();
+    await _load();
   }
 
   Future<void> _load() async {
@@ -165,7 +173,7 @@ class _PartnerBillsPageState extends State<PartnerBillsPage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
-              onRefresh: _load,
+              onRefresh: _refreshFromCloud,
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
                 children: [

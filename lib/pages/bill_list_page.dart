@@ -52,6 +52,13 @@ class _BillListPageState extends State<BillListPage> {
     super.dispose();
   }
 
+  /// 下拉刷新：先跟云端同步一次（顺带把本地改动推上去），
+  /// 再重读本地数据刷新界面。网络失败也不影响本地刷新。
+  Future<void> _refreshFromCloud() async {
+    await LocalDb.I.refreshFromCloud();
+    await _load();
+  }
+
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
@@ -265,7 +272,7 @@ class _BillListPageState extends State<BillListPage> {
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
                 : RefreshIndicator(
-                    onRefresh: _load,
+                    onRefresh: _refreshFromCloud,
                     child: groups.isEmpty
                         ? ListView(
                             children: [
