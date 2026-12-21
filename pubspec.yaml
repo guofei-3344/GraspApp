@@ -1,7 +1,7 @@
 name: grasp_lite
 description: 管家婆 Lite - 双人协同进销存
 publish_to: 'none'
-version: 1.4.0+140
+version: 1.5.0+150
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

@@ -20,6 +20,15 @@ class LocationService {
     }
   }
 
+  /// 打开地图看自己的实时位置（图钉对准当前位置，不选点、不返回坐标）
+  static Future<bool> openSelfMap() async {
+    try {
+      final r = await _mch.invokeMethod('openSelfMap');
+      return r == true;
+    } catch (_) {
+      return false;
+    }
+  }
   /// 打开地图显示某坐标；mode == 'nav' 时直接进入导航
   static Future<bool> openGeo(double lat, double lng,
       {String mode = 'view'}) async {

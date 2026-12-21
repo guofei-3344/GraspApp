@@ -15,6 +15,8 @@ import 'partner_list_page.dart';
 import 'combo_page.dart';
 import 'settings_page.dart';
 import '../services/update_service.dart';
+import '../services/location_service.dart';
+import '../services/location_service.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:io';
 import '../services/local_db.dart';
@@ -309,6 +311,14 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// 打开地图看自己的实时位置
+  Future<void> _openSelfMap() async {
+    final ok = await LocationService.openSelfMap();
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('打开地图失败，请重试')));
+    }
+  }
   /// 快捷功能网格
   Widget _quickGrid() {
     final items = <_Quick>[
@@ -346,6 +356,8 @@ class _HomePageState extends State<HomePage> {
           () => _go(const StockPage())),
       _Quick('经营报表', Icons.bar_chart, const Color(0xFFB91C1C), '销售统计分析',
           () => _go(const ReportPage())),
+      _Quick('我的位置', Icons.my_location, const Color(0xFFE11D2E), '看看我在哪',
+          _openSelfMap),
       _Quick('设置', Icons.settings_outlined, const Color(0xFF64748B), '店铺与账号',
           () => _go(const SettingsPage())),
     ];

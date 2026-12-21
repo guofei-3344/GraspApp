@@ -22,6 +22,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.amap.api.location.AMapLocationClient
 import com.amap.api.location.AMapLocationClientOption
 import com.amap.api.maps.AMap
@@ -47,6 +48,7 @@ class MapPickActivity : Activity() {
         const val EXTRA_RESULT_LAT = "lat"
         const val EXTRA_RESULT_LNG = "lng"
         const val EXTRA_ADDR = "addr"
+        const val EXTRA_SELF = "self"
         // \u9ed8\u8ba4\u5750\u6807\uff1a\u961c\u9633\u5e02
         private const val DEFAULT_LAT = 32.8900
         private const val DEFAULT_LNG = 115.8199
@@ -60,6 +62,7 @@ class MapPickActivity : Activity() {
     private var locating = false
     private var locClient: AMapLocationClient? = null
     private var hasInitCoord = false
+    private var selfMode = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,6 +84,7 @@ class MapPickActivity : Activity() {
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun buildUi(savedInstanceState: Bundle?) {
+        selfMode = intent.getBooleanExtra(EXTRA_SELF, false)
         val root = FrameLayout(this)
         val mv = MapView(this)
         mapView = mv
@@ -139,7 +143,8 @@ class MapPickActivity : Activity() {
         bottom.setPadding(dp(16), dp(14), dp(16), dp(16))
 
         val hint = TextView(this)
-        hint.text = "\u62D6\u52A8\u5730\u56FE\uFF0C\u628A\u56FE\u9489\u5BF9\u51C6\u5BA2\u6237\u95E8\u53E3"
+        hint.text = if (selfMode) "\u56FE\u9489\u5BF9\u51C6\u7684\u662F\u4F60\u5F53\u524D\u6240\u5728\u7684\u4F4D\u7F6E"
+            else "\u62D6\u52A8\u5730\u56FE\uFF0C\u628A\u56FE\u9489\u5BF9\u51C6\u5BA2\u6237\u95E8\u53E3"
         hint.textSize = 15f
         hint.setTextColor(Color.parseColor("#333333"))
         hint.gravity = Gravity.CENTER
@@ -148,6 +153,7 @@ class MapPickActivity : Activity() {
         row.orientation = LinearLayout.HORIZONTAL
         row.setPadding(0, dp(10), 0, 0)
         val cancelBtn = Button(this)
+        if (selfMode) row.visibility = View.GONE
         cancelBtn.text = "\u53D6\u6D88"
         cancelBtn.setBackgroundColor(Color.parseColor("#EEEEEE"))
         cancelBtn.setTextColor(Color.parseColor("#666666"))
@@ -183,7 +189,10 @@ class MapPickActivity : Activity() {
         val lat = intent.getDoubleExtra(EXTRA_LAT, Double.NaN)
         val lng = intent.getDoubleExtra(EXTRA_LNG, Double.NaN)
         hasInitCoord = !lat.isNaN() && !lng.isNaN()
-        if (hasInitCoord) {
+        if (selfMode) {
+            // 自己位置模式：不先落阜阳默认点，等真实定位回调再显示位置
+            startRealtimeLocation()
+        } else if (hasInitCoord) {
             moveMap(lat, lng)
         } else {
             // 方案A：有地址优先按地址搜；无地址直接用手机实时位置（不先落阜阳默认点）
@@ -256,6 +265,7 @@ class MapPickActivity : Activity() {
                 if (loc.errorCode == 0 && loc.latitude != 0.0 && loc.longitude != 0.0) {
                     Log.e("GraspLite", "amap loc ok " + loc.latitude + "," + loc.longitude +
                         " acc=" + loc.accuracy + " type=" + loc.locationType)
+                    hasInitCoord = true
                     moveMap(loc.latitude, loc.longitude)
                 } else {
                     Log.e("GraspLite", "amap loc err " + loc.errorCode + " " + loc.locationDetail)
@@ -271,7 +281,14 @@ class MapPickActivity : Activity() {
             client.setLocationOption(opt)
             client.startLocation()
             // 10 \u79d2\u5151\u5e95\uff1a\u62ff\u4e0d\u5230\u5c31\u653e\u5f03\uff0c\u4fdd\u7559\u961c\u9633\u9ed8\u8ba4\u70b9
-            window.decorView.postDelayed({ stopAmapLocation() }, 10000L)
+            window.decorView.postDelayed({
+                val wasLocating = locating
+                stopAmapLocation()
+                if (wasLocating && selfMode && !hasInitCoord) {
+                    Log.e("GraspLite", "selfMap locate timeout")
+                    Toast.makeText(this, "定位失败，请检查定位开关后再试", Toast.LENGTH_LONG).show()
+                }
+            }, 10000L)
         } catch (t: Throwable) {
             Log.e("GraspLite", "startRealtimeLocation(amap) failed", t)
             locating = false

@@ -120,6 +120,9 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                     }
+                    "openSelfMap" -> {
+                        result.success(startSelfMap())
+                    }
                     "openGeo" -> {
                         val lat = call.argument<String>("lat") ?: ""
                         val lng = call.argument<String>("lng") ?: ""
@@ -633,6 +636,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** 打开地图看自己的实时位置（不选点） */
+    private fun startSelfMap(): Boolean {
+        return try {
+            val intent = Intent(this, MapPickActivity::class.java)
+            intent.putExtra(MapPickActivity.EXTRA_SELF, true)
+            startActivity(intent)
+            true
+        } catch (t: Throwable) {
+            Log.e("GraspLite", "startSelfMap failed", t)
+            false
+        }
+    }
     /** 打开地图查看位置 / 导航 */
     private fun openGeo(lat: String, lng: String, mode: String): Boolean {
         if (lat.isEmpty() || lng.isEmpty()) return false
