@@ -634,6 +634,22 @@ class _HomePageState extends State<HomePage> {
     setState(() => _ver = v);
   }
 
+  /// 检查更新结果提示：改成必须手动关掉的弹窗，
+  /// 原来的 SnackBar 只留 2 秒，用户根本看不清，表现为「点了没反应」。
+  Future<void> _updTip(String title, String body) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(title),
+        content: Text(body, style: const TextStyle(fontSize: 13)),
+        actions: [
+          FilledButton(
+              onPressed: () => Navigator.pop(c), child: const Text('知道了')),
+        ],
+      ),
+    );
+  }
   void _snack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -682,7 +698,11 @@ class _HomePageState extends State<HomePage> {
       if (!UpdateService.isNewer(remote, local)) return;
       // 有新版 → 检查安装权限，没有就先不下载（装不了也没意义）
       final ok = await UpdateService.I.canInstall();
-      if (!ok) return;
+      if (!ok) {
+        // 以前这里是静默 return，用户完全没感知；改成一次性提示。
+        await _notifyNoInstallPerm(remote);
+        return;
+      }
       if (!mounted) return;
       setState(() => _checking = true);
       final partsBase = (info['partsBase'] ?? '').toString();
@@ -710,6 +730,39 @@ class _HomePageState extends State<HomePage> {
     }
   }
   int _autoProg = 0;
+  // ===== 缺安装权限时的一次性提示（只弹一次，不反复打扰）=====
+  Future<File> _permHintFile() async {
+    final d = await getApplicationSupportDirectory();
+    return File(d.path + '/perm_hint_shown.txt');
+  }
+  Future<void> _notifyNoInstallPerm(String remote) async {
+    try {
+      final f = await _permHintFile();
+      if (await f.exists()) return; // 已经提示过了
+      await f.writeAsString('1');
+    } catch (_) {}
+    if (!mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('新版本 v' + remote + ' 无法自动下载'),
+        content: const Text(
+            '需要先开启「安装未知应用」权限，App 才能自动下载新版安装包。\n\n现在去开启吗？',
+            style: TextStyle(fontSize: 13)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('以后再说')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('去开启')),
+        ],
+      ),
+    );
+    if (go == true) {
+      await UpdateService.I.requestInstallPermission();
+    }
+  }
   Future<void> _askInstallAfterAuto(String remote) async {
     if (!mounted) return;
     final go = await showDialog<bool>(
@@ -730,7 +783,7 @@ class _HomePageState extends State<HomePage> {
     );
     if (go != true) return;
     final err = await UpdateService.I.installDownloaded();
-    if (err.isNotEmpty) _snack('安装没弹出：' + err);
+    if (err.isNotEmpty) await _updTip('安装界面没弹出来', '原因：' + err);
   }
 
   Future<void> _checkUpdate() async {
@@ -742,18 +795,25 @@ class _HomePageState extends State<HomePage> {
       if (mounted) setState(() => _ver = local);
       final info = await UpdateService.I.remoteInfo();
       if (info == null) {
-        _snack('连不上更新服务器，请检查网络');
+        await _updTip(
+            '检查更新失败',
+            '连不上更新服务器。\n\n'
+            '常见原因：\n'
+            '1. 手机当前网络打不开这个地址；\n'
+            '2. 移动数据有限制；\n'
+            '3. 开了省流量或代理。\n\n'
+            '可以换到 Wi-Fi 再点一次「检查更新」。');
         return;
       }
       final remote = (info['version'] ?? '').toString();
       final url = (info['url'] ?? '').toString();
       final note = (info['note'] ?? '').toString();
       if (remote.isEmpty || url.isEmpty) {
-        _snack('云端版本信息不完整');
+        await _updTip('检查更新失败', '云端版本信息不完整，请联系维护人员。');
         return;
       }
       if (!UpdateService.isNewer(remote, local)) {
-        _snack('已是最新版本 v' + local);
+        await _updTip('已是最新版本', '当前已经是最新版本 v' + local + '，不需要更新。');
         return;
       }
       if (!mounted) return;
@@ -829,10 +889,19 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
       ).then((_) {});
+      var failed = false;
+      var failMsg = "";
+      var finished = false;
       UpdateService.I.onProgress((pct, msg) {
-        var t = msg.isEmpty ? '正在下载…' : msg;
+        if (pct < 0) {
+          failed = true;
+          failMsg = msg.isEmpty ? "下载失败" : msg;
+        } else if (pct >= 100) {
+          finished = true;
+        }
+        var t = msg.isEmpty ? "正在下载…" : msg;
         if (pct > 0 && pct < 100) {
-          t = '正在下载 ' + pct.toString() + '%';
+          t = "正在下载 " + pct.toString() + "%";
         }
         if (!mounted || !prog.hasListeners) return;
         prog.value = t;
@@ -844,23 +913,28 @@ class _HomePageState extends State<HomePage> {
         await UpdateService.I.downloadParts(partsBase, partsCount, totalSize, md5: (info['md5'] ?? '').toString());
       } else {
         await UpdateService.I.downloadAndInstall(url);
+        await Future<void>.delayed(const Duration(seconds: 1));
+        if (prog.value.contains("%")) finished = true;
       }
-
       await Future<void>.delayed(const Duration(seconds: 1));
       final n = prog.value;
       if (mounted) {
         Navigator.of(context, rootNavigator: true).pop();
       }
-      if (n.contains('%')) {
-        _snack('下载完成，正在拉起安装界面…');
+      if (failed) {
+        await _updTip("更新没有完成", failMsg.isEmpty ? n : failMsg);
+      } else if (finished) {
+        await _updTip(
+            "下载完成",
+            "安装包已下载完成，正在拉起安装界面…\n如果没弹出安装界面，请再点一次「检查更新」。");
       } else {
-        _snack(n);
+        await _updTip("更新没有完成", n);
       }
     } catch (e) {
       try {
         if (mounted) Navigator.of(context, rootNavigator: true).pop();
       } catch (_) {}
-      _snack('更新失败：' + e.toString());
+      await _updTip('更新失败', e.toString());
     } finally {
       if (mounted) setState(() => _checking = false);
     }

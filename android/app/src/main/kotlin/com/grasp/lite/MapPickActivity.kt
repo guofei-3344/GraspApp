@@ -40,7 +40,7 @@ import com.amap.api.services.geocoder.RegeocodeResult
 import com.amap.api.services.poisearch.PoiResult
 import com.amap.api.services.poisearch.PoiSearch
 
-/** \u5185\u7f6e\u5730\u56fe\u9009\u70b9\u9875\uff1a\u62d6\u52a8\u5730\u56fe\uff0c\u4e2d\u5fc3\u56fe\u9489\u6307\u5411\u7684\u4f4d\u7f6e\u5c31\u662f\u9009\u4e2d\u4f4d\u7f6e */
+/** 内置地图选点页：拖动地图，中心图钉指向的位置就是选中位置 */
 class MapPickActivity : Activity() {
     companion object {
         const val EXTRA_LAT = "lat"
@@ -49,7 +49,7 @@ class MapPickActivity : Activity() {
         const val EXTRA_RESULT_LNG = "lng"
         const val EXTRA_ADDR = "addr"
         const val EXTRA_SELF = "self"
-        // \u9ed8\u8ba4\u5750\u6807\uff1a\u961c\u9633\u5e02
+        // 默认坐标：阜阳市
         private const val DEFAULT_LAT = 32.8900
         private const val DEFAULT_LNG = 115.8199
         private const val REQ_LOC_PERM = 3001
@@ -63,10 +63,17 @@ class MapPickActivity : Activity() {
     private var locClient: AMapLocationClient? = null
     private var hasInitCoord = false
     private var selfMode = false
+    // ===== 持续定位状态（v152：8 秒内边听边挑精度最好的一次） =====
+    private var bestLat = Double.NaN
+    private var bestLng = Double.NaN
+    private var bestAcc = Float.MAX_VALUE
+    private var locTries = 0
+    private var accTextView: TextView? = null
+    private var accuracyCircle: com.amap.api.maps.model.Circle? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // \u9ad8\u5fb7 SDK 8.1.0+ \u5fc5\u987b\u5148\u58f0\u660e\u9690\u79c1\u5408\u89c4\uff0c\u5426\u5219 MapView \u767d\u5c4f
+        // 高德 SDK 8.1.0+ 必须先声明隐私合规，否则 MapView 白屏
         try {
             MapsInitializer.updatePrivacyShow(this, true, true)
             MapsInitializer.updatePrivacyAgree(this, true)
@@ -92,7 +99,7 @@ class MapPickActivity : Activity() {
         root.addView(mv, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        // \u9876\u90e8\u641c\u7d22\u6846：\u8f93\u5165\u6587\u5b57\u5730\u5740\u5b9a\u4f4d
+        // 顶部搜索框：输入文字地址定位
         val topBar = LinearLayout(this)
         topBar.orientation = LinearLayout.HORIZONTAL
         topBar.setBackgroundColor(Color.parseColor("#F2FFFFFF"))
@@ -101,7 +108,7 @@ class MapPickActivity : Activity() {
 
         val et = EditText(this)
         searchEdit = et
-        et.hint = "\u8f93\u5165\u5730\u5740\u6216\u5730\u540d\uff0c\u70b9\u641c\u7d22"
+        et.hint = "输入地址或地名，点搜索"
         et.textSize = 15f
         et.setSingleLine(true)
         et.imeOptions = EditorInfo.IME_ACTION_SEARCH
@@ -113,7 +120,7 @@ class MapPickActivity : Activity() {
 
         val sb = Button(this)
         searchBtn = sb
-        sb.text = "\u641c\u7d22"
+        sb.text = "搜索"
         sb.textSize = 14f
         sb.setBackgroundColor(Color.parseColor("#E11D2E"))
         sb.setTextColor(Color.WHITE)
@@ -125,43 +132,58 @@ class MapPickActivity : Activity() {
         topLp.topMargin = dp(48)
         root.addView(topBar, topLp)
 
-        // \u4e2d\u5fc3\u56fe\u9489
-        val pin = TextView(this)
-        pin.text = "\uD83D\uDCCD"
-        pin.textSize = 40f
-        pin.gravity = Gravity.CENTER
-        val pinLp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+        // 中心图钉：自绘水滴形，尖脚精确落在屏幕中心
+        val pinSize = dp(44)
+        val pin = PinView(this)
+        val pinLp = FrameLayout.LayoutParams(pinSize, (pinSize * 1.45f).toInt())
         pinLp.gravity = Gravity.CENTER
-        pinLp.bottomMargin = dp(28)
+        // 图钉高 = pinSize*1.45，尖脚在最底部：
+        // 让尖脚端点与屏幕中心重合 -> 上移高度的一半
+        pinLp.bottomMargin = 0
+        pinLp.topMargin = 0
+        pin.tag = "pin"
         root.addView(pin, pinLp)
+        // 将图钉整体向上移半个高度，使尖脚端点落在屏幕中心
+        root.post {
+            val lp = pin.layoutParams as FrameLayout.LayoutParams
+            lp.topMargin = -lp.height / 2
+            pin.layoutParams = lp
+        }
 
-        // \u5e95\u90e8\u63d0\u793a + \u6309\u94ae
+        // 底部提示 + 按钮
         val bottom = LinearLayout(this)
         bottom.orientation = LinearLayout.VERTICAL
         bottom.setBackgroundColor(Color.parseColor("#F2FFFFFF"))
         bottom.setPadding(dp(16), dp(14), dp(16), dp(16))
 
         val hint = TextView(this)
-        hint.text = if (selfMode) "\u56FE\u9489\u5BF9\u51C6\u7684\u662F\u4F60\u5F53\u524D\u6240\u5728\u7684\u4F4D\u7F6E"
-            else "\u62D6\u52A8\u5730\u56FE\uFF0C\u628A\u56FE\u9489\u5BF9\u51C6\u5BA2\u6237\u95E8\u53E3"
+        hint.text = if (selfMode) "图钉对准的是你当前所在的位置"
+            else "拖动地图，把图钉对准客户门口"
         hint.textSize = 15f
         hint.setTextColor(Color.parseColor("#333333"))
         hint.gravity = Gravity.CENTER
         bottom.addView(hint)
+        val accTv = TextView(this)
+        accTv.text = ""
+        accTv.textSize = 12f
+        accTv.setTextColor(Color.parseColor("#888888"))
+        accTv.gravity = Gravity.CENTER
+        accTv.setPadding(0, dp(4), 0, 0)
+        accTextView = accTv
+        bottom.addView(accTv)
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         row.setPadding(0, dp(10), 0, 0)
         val cancelBtn = Button(this)
         if (selfMode) row.visibility = View.GONE
-        cancelBtn.text = "\u53D6\u6D88"
+        cancelBtn.text = "取消"
         cancelBtn.setBackgroundColor(Color.parseColor("#EEEEEE"))
         cancelBtn.setTextColor(Color.parseColor("#666666"))
         row.addView(cancelBtn, LinearLayout.LayoutParams(0, dp(48), 1f))
         val spacer = View(this)
         row.addView(spacer, LinearLayout.LayoutParams(dp(12), dp(48)))
         val okBtn = Button(this)
-        okBtn.text = "\u786E\u8BA4"
+        okBtn.text = "确认"
         okBtn.setBackgroundColor(Color.parseColor("#E11D2E"))
         okBtn.setTextColor(Color.WHITE)
         row.addView(okBtn, LinearLayout.LayoutParams(0, dp(48), 1f))
@@ -234,8 +256,39 @@ class MapPickActivity : Activity() {
             Log.e("GraspLite", "moveMap failed", t)
         }
     }
+    /** 画定位精度圈 + 更新「精度 ±XX 米」文字（acc<=0 表示未知） */
+    private fun drawAccuracy(lat: Double, lng: Double, acc: Float) {
+        try {
+            val amap = aMap ?: return
+            accuracyCircle?.remove()
+            if (acc > 0f && acc < 5000f) {
+                val opts = com.amap.api.maps.model.CircleOptions()
+                    .center(LatLng(lat, lng))
+                    .radius(acc.toDouble())
+                    .strokeWidth(2f)
+                    .strokeColor(Color.parseColor("#662563EB"))
+                    .fillColor(Color.parseColor("#332563EB"))
+                accuracyCircle = amap.addCircle(opts)
+            }
+        } catch (t: Throwable) {
+            Log.e("GraspLite", "drawAccuracy failed", t)
+        }
+        try {
+            val tv = accTextView ?: return
+            if (acc > 0f && acc < 5000f) {
+                tv.text = "定位精度 ±" + Math.round(acc) + " 米"
+            } else {
+                tv.text = ""
+            }
+        } catch (_: Throwable) {}
+    }
 
-    /** 实时定位：改用高德 AMapLocationClient（综合 WiFi/基站/GPS 并纠偏） */
+    /**
+     * 实时定位（v152）：持续 8 秒，边听边挑「精度最好的一次」。
+     * - 不再 isOnceLocation（一次就停），每次回调都参与比较；
+     * - 精度优于 25 米就提前结束，不必等满 8 秒；
+     * - 8 秒到点用当前最好的一次落点，并画精度圈 + 显示 ±XX 米。
+     */
     private fun startRealtimeLocation() {
         if (locating) return
         val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -249,6 +302,10 @@ class MapPickActivity : Activity() {
             return
         }
         locating = true
+        locTries = 0
+        bestLat = Double.NaN
+        bestLng = Double.NaN
+        bestAcc = Float.MAX_VALUE
         try {
             if (locClient == null) {
                 AMapLocationClient.updatePrivacyShow(this, true, true)
@@ -259,48 +316,57 @@ class MapPickActivity : Activity() {
             client.setLocationListener { loc ->
                 if (loc == null) {
                     Log.e("GraspLite", "amap loc null")
-                    stopAmapLocation()
                     return@setLocationListener
                 }
                 if (loc.errorCode == 0 && loc.latitude != 0.0 && loc.longitude != 0.0) {
+                    locTries++
+                    val acc = if (loc.accuracy > 0f) loc.accuracy else 100f
                     Log.e("GraspLite", "amap loc ok " + loc.latitude + "," + loc.longitude +
-                        " acc=" + loc.accuracy + " type=" + loc.locationType)
-                    hasInitCoord = true
-                    moveMap(loc.latitude, loc.longitude)
+                        " acc=" + acc + " type=" + loc.locationType + " try=" + locTries)
+                    if (acc < bestAcc) {
+                        bestAcc = acc
+                        bestLat = loc.latitude
+                        bestLng = loc.longitude
+                        hasInitCoord = true
+                        moveMap(loc.latitude, loc.longitude)
+                        drawAccuracy(loc.latitude, loc.longitude, acc)
+                    }
+                    // 精度已经很好（25 米内），不必再等
+                    if (bestAcc <= 25f) {
+                        stopAmapLocation()
+                    }
                 } else {
                     Log.e("GraspLite", "amap loc err " + loc.errorCode + " " + loc.locationDetail)
                 }
-                stopAmapLocation()
             }
             val opt = AMapLocationClientOption()
             opt.locationMode = AMapLocationClientOption.AMapLocationMode.Hight_Accuracy
-            opt.isOnceLocation = true
-            opt.isOnceLocationLatest = true
+            opt.isOnceLocation = false
+            opt.isOnceLocationLatest = false
+            opt.interval = 1000L
             opt.isNeedAddress = false
             opt.setHttpTimeOut(8000L)
             client.setLocationOption(opt)
             client.startLocation()
-            // 10 \u79d2\u5151\u5e95\uff1a\u62ff\u4e0d\u5230\u5c31\u653e\u5f03\uff0c\u4fdd\u7559\u961c\u9633\u9ed8\u8ba4\u70b9
+            // 8 秒兑底：到点用当前最好的一次（已经画过了）就停
             window.decorView.postDelayed({
-                val wasLocating = locating
-                stopAmapLocation()
-                if (wasLocating && selfMode && !hasInitCoord) {
-                    Log.e("GraspLite", "selfMap locate timeout")
-                    Toast.makeText(this, "定位失败，请检查定位开关后再试", Toast.LENGTH_LONG).show()
+                if (locating) {
+                    stopAmapLocation()
+                    if (!hasInitCoord && selfMode) {
+                        Log.e("GraspLite", "selfMap locate timeout")
+                        Toast.makeText(this, "定位失败，请检查定位开关后再试", Toast.LENGTH_LONG).show()
+                    }
                 }
-            }, 10000L)
+            }, 8000L)
         } catch (t: Throwable) {
             Log.e("GraspLite", "startRealtimeLocation(amap) failed", t)
             locating = false
         }
     }
-
     private fun stopAmapLocation() {
         try { locClient?.stopLocation() } catch (_: Throwable) {}
         locating = false
     }
-
-
     override fun onRequestPermissionsResult(
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -308,11 +374,11 @@ class MapPickActivity : Activity() {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 startRealtimeLocation()
             }
-            // \u62d2\u7edd\u4e5f\u6ca1\u5173\u7cfb\uff0c\u4fdd\u6301\u961c\u9633\u9ed8\u8ba4\u5750\u6807
+            // 拒绝也没关系，保持阜阳默认坐标
         }
     }
 
-    /** \u8f93\u5165\u6587\u5b57\u5730\u5740 \u2192 \u5730\u56fe\u5b9a\u4f4d\u5230\u8be5\u5730\u5740 */
+    /** 输入文字地址 → 地图定位到该地址 */
     private fun doSearch(allowRealtimeFallback: Boolean = false) {
         val text = searchEdit?.text?.toString()?.trim() ?: ""
         if (text.isEmpty()) return
@@ -336,7 +402,7 @@ class MapPickActivity : Activity() {
                             }
                         }
                     }
-                    // \u5730\u533a\u540d\u5730\u5740\u641c\u4e0d\u5230\uff1a\u9000\u4e00\u6b65\u6309 POI \u5173\u952e\u8bcd\u641c
+                    // 地区名地址搜不到：退一步按 POI 关键词搜
                     poiSearchFallback(text, allowRealtimeFallback)
                 }
             })
@@ -427,5 +493,57 @@ class MapPickActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         try { mapView?.onSaveInstanceState(outState) } catch (_: Throwable) {}
+    }
+}
+
+/**
+ * 自绘水滴形定位针：上部圆头 + 下部尖脚，尖脚端点精确落在控件最底部中心。
+ * 配置为使用时把控件上移一半高度，尖脚就落在屏幕中心。
+ */
+class PinView(context: Context) : View(context) {
+    private val headPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#E11D2E")
+        style = android.graphics.Paint.Style.FILL
+    }
+    private val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = android.graphics.Paint.Style.STROKE
+        strokeWidth = 3f
+    }
+    private val dotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = android.graphics.Paint.Style.FILL
+    }
+    private val shadowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#33000000")
+        style = android.graphics.Paint.Style.FILL
+    }
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val cx = w / 2f
+        val headR = w * 0.40f
+        val headCy = headR
+        // 地面阴影（横向椭圆，位于尖脚底部）
+        val shadowL = cx - headR * 0.9f
+        val shadowT = h - headR * 0.50f
+        canvas.drawOval(shadowL, shadowT, cx + headR * 0.9f, h, shadowPaint)
+        // 滴形路径：圆头 + 两侧切线到尖脚
+        val pth = android.graphics.Path()
+        pth.moveTo(cx, h)
+        val ang = Math.toRadians(38.0) // 切线与垂直方向夹角
+        val tx1 = cx + headR * Math.cos(ang).toFloat()
+        val ty1 = headCy + headR * Math.sin(ang).toFloat()
+        val tx2 = cx - headR * Math.cos(ang).toFloat()
+        val ty2 = headCy + headR * Math.sin(ang).toFloat()
+        pth.lineTo(tx1, ty1)
+        pth.addCircle(cx, headCy, headR, android.graphics.Path.Direction.CW)
+        pth.lineTo(cx, h)
+        pth.close()
+        canvas.drawPath(pth, headPaint)
+        canvas.drawPath(pth, strokePaint)
+        // 圆心白点
+        canvas.drawCircle(cx, headCy, headR * 0.30f, dotPaint)
     }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -73,16 +74,33 @@ class UpdateService {
 
   /// 下载并安装
   /// fen pi xia zai: baseUrl zhi xiang .../images/apk/part_gs_ , count=37
+  /// 下载终结事件：原生端用 pct = -1 表示失败、pct = 100 表示完成
   Future<void> downloadParts(String baseUrl, int count, int totalSize,
       {bool autoInstall = true, String md5 = ''}) async {
-    await _ch.invokeMethod('downloadParts', {
-      'baseUrl': baseUrl,
-      'count': count,
-      'totalSize': totalSize,
-      'autoInstall': autoInstall,
-      'md5': md5,
-    });
+    final done = Completer<void>();
+    _doneSignal = done;
+    try {
+      await _ch.invokeMethod('downloadParts', {
+        'baseUrl': baseUrl,
+        'count': count,
+        'totalSize': totalSize,
+        'autoInstall': autoInstall,
+        'md5': md5,
+      });
+      // 原生端会在后台线程继续下载，这里等真正的终结事件
+      await done.future.timeout(const Duration(minutes: 20));
+    } on TimeoutException {
+      _doneSignal = null;
+      throw '下载超时，请重试';
+    } catch (_) {
+      _doneSignal = null;
+      rethrow;
+    } finally {
+      _doneSignal = null;
+    }
   }
+
+  Completer<void>? _doneSignal;
   Future<void> downloadAndInstall(String url, {bool autoInstall = true}) async {
     await _ch.invokeMethod('downloadAndInstall', {
       'url': url,
@@ -96,7 +114,14 @@ class UpdateService {
     _upd.setMethodCallHandler((call) async {
       if (call.method == "progress") {
         final m = call.arguments as Map;
-        cb((m["pct"] as int?) ?? -1, (m["msg"] as String?) ?? "");
+        final pct = (m["pct"] as int?) ?? -1;
+        final msg = (m["msg"] as String?) ?? "";
+        cb(pct, msg);
+        // 终结事件：pct=-1 失败，pct=100 完成
+        if (pct == -1 || pct == 100) {
+          final d = _doneSignal;
+          if (d != null && !d.isCompleted) d.complete();
+        }
       }
       return null;
     });

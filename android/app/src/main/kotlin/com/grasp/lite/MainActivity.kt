@@ -486,7 +486,7 @@ class MainActivity : FlutterActivity() {
                 notifyProgress(messenger, 100, if (autoInstall) "下载完成，正在安装" else "下载完成")
                 if (autoInstall) {
                     val err = installApk(out)
-                    if (err != null) notifyProgress(messenger, -1, "安装没弹出：" + err)
+                    if (err.isNotEmpty()) notifyProgress(messenger, -1, "安装没弹出：" + err)
                 }
             } catch (t: Throwable) {
                 Log.e("GraspLite", "parts download fatal", t)
@@ -526,7 +526,8 @@ class MainActivity : FlutterActivity() {
         return try {
             if (android.os.Build.VERSION.SDK_INT >= 26) packageManager.canRequestPackageInstalls() else true
         } catch (t: Throwable) {
-            true
+            Log.e("GraspLite", "canRequestPackageInstalls failed", t)
+            false
         }
     }
 
