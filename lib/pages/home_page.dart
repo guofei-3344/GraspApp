@@ -729,7 +729,15 @@ class _HomePageState extends State<HomePage> {
         if (!mounted || !prog.hasListeners) return;
         prog.value = t;
       });
-      await UpdateService.I.downloadAndInstall(url);
+      final partsBase = (info['partsBase'] ?? '').toString();
+      final partsCount = (info['partsCount'] as num?)?.toInt() ?? 0;
+      final totalSize = (info['size'] as num?)?.toInt() ?? 0;
+      if (partsBase.isNotEmpty && partsCount > 0) {
+        await UpdateService.I.downloadParts(partsBase, partsCount, totalSize);
+      } else {
+        await UpdateService.I.downloadAndInstall(url);
+      }
+
       await Future<void>.delayed(const Duration(seconds: 1));
       final n = prog.value;
       if (mounted) {

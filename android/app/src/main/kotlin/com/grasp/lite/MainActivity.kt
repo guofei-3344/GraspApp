@@ -68,6 +68,17 @@ class MainActivity : FlutterActivity() {
                     "appVersion" -> {
                         result.success(getVersionName())
                     }
+                    "downloadParts" -> {
+                        val base = call.argument<String>("baseUrl") ?: ""
+                        val cnt = call.argument<Int>("count") ?: 0
+                        val tot = call.argument<Number>("totalSize")?.toLong() ?: 0L
+                        if (base.isEmpty() || cnt <= 0) {
+                            result.error("EMPTY", "参数为空", null)
+                        } else {
+                            downloadPartsAndInstall(base, cnt, tot, flutterEngine.dartExecutor.binaryMessenger)
+                            result.success(true)
+                        }
+                    }
                     "downloadAndInstall" -> {
                         val url = call.argument<String>("url") ?: ""
                         if (url.isEmpty()) {
@@ -354,6 +365,87 @@ class MainActivity : FlutterActivity() {
                 notifyProgress(messenger, -1, "安装没弹出：" + err)
             }
         }.start()
+    }
+    /** fenpi xiazai: la part_gs_aaa.. part_gs_abk, pin jie cheng APK dao cacheDir/apk/grasp_update.apk */
+    private fun downloadPartsAndInstall(baseUrl: String, count: Int, totalSize: Long, messenger: Any?) {
+        Thread {
+            try {
+                val dir = File(cacheDir, "apk")
+                if (!dir.exists()) dir.mkdirs()
+                val out = File(dir, "grasp_update.apk")
+                if (out.exists()) out.delete()
+                val tmp = File(dir, "grasp_parts.tmp")
+                if (tmp.exists()) tmp.delete()
+                val fos = FileOutputStream(tmp)
+                var written = 0L
+                val maxTry = 6
+                for (i in 0 until count) {
+                    val partUrl = baseUrl + partNameOf(i)
+                    var ok = false
+                    var attempt = 0
+                    while (attempt < maxTry && !ok) {
+                        attempt++
+                        var conn: HttpURLConnection? = null
+                        try {
+                            conn = (URL(partUrl).openConnection() as HttpURLConnection)
+                            conn.connectTimeout = 20000
+                            conn.readTimeout = 60000
+                            conn.instanceFollowRedirects = true
+                            val code = conn.responseCode
+                            if (code in 200..299) {
+                                val input = conn.inputStream
+                                val buf = ByteArray(128 * 1024)
+                                var n: Int
+                                while (true) {
+                                    n = input.read(buf)
+                                    if (n <= 0) break
+                                    fos.write(buf, 0, n)
+                                    written += n
+                                }
+                                input.close()
+                                ok = true
+                            }
+                        } catch (t: Throwable) {
+                            Log.e("GraspLite", "part download failed " + i + " try=" + attempt, t)
+                        } finally {
+                            conn?.disconnect()
+                        }
+                    }
+                    if (!ok) {
+                        fos.close()
+                        notifyProgress(messenger, -1, "下载失败：网络不稳定，请稍后再试")
+                        return@Thread
+                    }
+                    if (totalSize > 0) {
+                        val pct = (written * 100 / totalSize).toInt()
+                        if (pct in 0..100) notifyProgress(messenger, pct, "下载中 " + pct + "%")
+                    }
+                }
+                fos.flush()
+                fos.close()
+                if (written < 1024 * 1024) {
+                    notifyProgress(messenger, -1, "文件太小，不是安装包")
+                    return@Thread
+                }
+                if (out.exists()) out.delete()
+                tmp.renameTo(out)
+                notifyProgress(messenger, 100, "下载完成，正在安装")
+                val err = installApk(out)
+                if (err != null) notifyProgress(messenger, -1, "安装没弹出：" + err)
+            } catch (t: Throwable) {
+                Log.e("GraspLite", "parts download fatal", t)
+                notifyProgress(messenger, -1, "下载失败：网络不稳定，请稍后再试")
+            }
+        }.start()
+    }
+    private fun partNameOf(i: Int): String {
+        var x = i
+        val sb = StringBuilder()
+        for (k in 0 until 3) {
+            sb.append((97 + (x % 26)).toChar())
+            x /= 26
+        }
+        return "part_gs_" + sb.reverse().toString()
     }
     private fun notifyProgress(messenger: Any?, pct: Int, msg: String) {
         try {

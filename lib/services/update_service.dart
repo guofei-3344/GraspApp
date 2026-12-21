@@ -72,6 +72,14 @@ class UpdateService {
   }
 
   /// 下载并安装
+  /// fen pi xia zai: baseUrl zhi xiang .../images/apk/part_gs_ , count=37
+  Future<void> downloadParts(String baseUrl, int count, int totalSize) async {
+    await _ch.invokeMethod('downloadParts', {
+      'baseUrl': baseUrl,
+      'count': count,
+      'totalSize': totalSize,
+    });
+  }
   Future<void> downloadAndInstall(String url) async {
     await _ch.invokeMethod('downloadAndInstall', {'url': url});
   }
