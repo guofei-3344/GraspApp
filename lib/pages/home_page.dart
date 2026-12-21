@@ -15,6 +15,8 @@ import 'partner_list_page.dart';
 import 'combo_page.dart';
 import 'settings_page.dart';
 import '../services/update_service.dart';
+import 'package:path_provider/path_provider.dart';
+import 'dart:io';
 import '../services/local_db.dart';
 
 class HomePage extends StatefulWidget {
@@ -45,7 +47,7 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _load();
     _loadVer();
-    // 启动后静默检查更新：有新版就自动弹窗提示（不用手动点「检查更新」）
+    // 启动后自动检查更新：发现新版→后台静默下载→下载完问你要不要安装
     Future<void>.delayed(const Duration(seconds: 2), _autoCheckUpdate);
     // 后台云同步拉回新数据后，首页自动刷新一次
     _syncSub = LocalDb.I.dataChanged.listen((_) {
@@ -584,6 +586,25 @@ class _HomePageState extends State<HomePage> {
             '检查更新' + (_ver.isEmpty ? '' : '（v' + _ver + '）'),
             _checkUpdate,
           ),
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: SwitchListTile(
+              value: _autoUpdateOn,
+              onChanged: _setAutoUpdateFlag,
+              activeColor: const Color(0xFFE11D2E),
+              secondary: const Icon(Icons.cloud_download_outlined,
+                  size: 20, color: Color(0xFFE11D2E)),
+              title: const Text('打开 App 自动检查更新',
+                  style: TextStyle(fontSize: 13.5)),
+              subtitle: const Text('有新版本时后台自动下载，下载完再问你是否安装',
+                  style: TextStyle(fontSize: 11)),
+              dense: true,
+            ),
+          ),
         ],
       ),
     );
@@ -594,6 +615,8 @@ class _HomePageState extends State<HomePage> {
   bool _checking = false;
 
   Future<void> _loadVer() async {
+    final autoOn = await _loadAutoUpdateFlag();
+    if (mounted) setState(() => _autoUpdateOn = autoOn);
     final v = await UpdateService.I.currentVersion();
     if (!mounted) return;
     setState(() => _ver = v);
@@ -607,22 +630,95 @@ class _HomePageState extends State<HomePage> {
 
   /// 启动时静默检查：只负责「发现新版就弹窗」，网络失败/已是最新都不打扰用户。
   /// 用户点「立即更新」后走跟手动检查完全一样的下载安装流程。
-  Future<void> _autoCheckUpdate() async {
-    if (_checking) return;
+  // ===== 自动更新开关（默认开启）存在应用目录 auto_update.txt =====
+  bool _autoUpdateOn = true;
+  Future<File> _autoUpdateFile() async {
+    final d = await getApplicationSupportDirectory();
+    return File(d.path + '/auto_update.txt');
+  }
+  Future<bool> _loadAutoUpdateFlag() async {
     try {
+      final f = await _autoUpdateFile();
+      if (!await f.exists()) return true;
+      final t = (await f.readAsString()).trim();
+      return t != '0';
+    } catch (_) {
+      return true;
+    }
+  }
+  Future<void> _setAutoUpdateFlag(bool on) async {
+    setState(() => _autoUpdateOn = on);
+    try {
+      final f = await _autoUpdateFile();
+      await f.writeAsString(on ? '1' : '0');
+    } catch (_) {}
+  }
+  /// 启动时静默检查：有新版就【后台下载不安装】，下完弹窗问要不要装。
+  /// 任何失败都静默跳过，不影响开单。
+  Future<void> _autoCheckUpdate() async {
+    try {
+      if (_checking) return;
+      _autoUpdateOn = await _loadAutoUpdateFlag();
+      if (!_autoUpdateOn) return;
       final local = await UpdateService.I.currentVersion();
       if (mounted) setState(() => _ver = local);
       final info = await UpdateService.I.remoteInfo();
-      if (info == null) return; // 连不上就静默跳过，不弹任何提示
+      if (info == null) return; // 连不上就静默跳过
       final remote = (info['version'] ?? '').toString();
       final url = (info['url'] ?? '').toString();
       if (remote.isEmpty || url.isEmpty) return;
       if (!UpdateService.isNewer(remote, local)) return;
-      // 有新版本 → 复用 _checkUpdate 的弹窗与安装流程
-      await _checkUpdate();
+      // 有新版 → 检查安装权限，没有就先不下载（装不了也没意义）
+      final ok = await UpdateService.I.canInstall();
+      if (!ok) return;
+      if (!mounted) return;
+      setState(() => _checking = true);
+      final partsBase = (info['partsBase'] ?? '').toString();
+      final partsCount = (info['partsCount'] as num?)?.toInt() ?? 0;
+      final totalSize = (info['size'] as num?)?.toInt() ?? 0;
+      // 进度只更新到一个内部变量，不弹窗打扰用户
+      _autoProg = 0;
+      UpdateService.I.onProgress((pct, msg) {
+        if (pct >= 0 && pct <= 100) _autoProg = pct;
+      });
+      if (partsBase.isNotEmpty && partsCount > 0) {
+        await UpdateService.I.downloadParts(partsBase, partsCount, totalSize,
+            autoInstall: false, md5: (info['md5'] ?? '').toString());
+      } else {
+        await UpdateService.I.downloadAndInstall(url, autoInstall: false);
+      }
+      // 等下载线程完成回调
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (!mounted) return;
+      setState(() => _checking = false);
+      if (_autoProg < 100) return; // 下载失败就静默，不打扰
+      await _askInstallAfterAuto(remote);
     } catch (_) {
-      // 启动检查失败不影响使用
+      if (mounted) setState(() => _checking = false);
     }
+  }
+  int _autoProg = 0;
+  Future<void> _askInstallAfterAuto(String remote) async {
+    if (!mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('新版本 v' + remote + ' 已下载好'),
+        content: const Text('安装包已经下载完成，现在安装吗？',
+            style: TextStyle(fontSize: 13)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('稍后再说')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('现在安装')),
+        ],
+      ),
+    );
+    if (go != true) return;
+    final err = await UpdateService.I.installDownloaded();
+    if (err.isNotEmpty) _snack('安装没弹出：' + err);
   }
 
   Future<void> _checkUpdate() async {
@@ -733,7 +829,7 @@ class _HomePageState extends State<HomePage> {
       final partsCount = (info['partsCount'] as num?)?.toInt() ?? 0;
       final totalSize = (info['size'] as num?)?.toInt() ?? 0;
       if (partsBase.isNotEmpty && partsCount > 0) {
-        await UpdateService.I.downloadParts(partsBase, partsCount, totalSize);
+        await UpdateService.I.downloadParts(partsBase, partsCount, totalSize, md5: (info['md5'] ?? '').toString());
       } else {
         await UpdateService.I.downloadAndInstall(url);
       }

@@ -73,15 +73,21 @@ class UpdateService {
 
   /// 下载并安装
   /// fen pi xia zai: baseUrl zhi xiang .../images/apk/part_gs_ , count=37
-  Future<void> downloadParts(String baseUrl, int count, int totalSize) async {
+  Future<void> downloadParts(String baseUrl, int count, int totalSize,
+      {bool autoInstall = true, String md5 = ''}) async {
     await _ch.invokeMethod('downloadParts', {
       'baseUrl': baseUrl,
       'count': count,
       'totalSize': totalSize,
+      'autoInstall': autoInstall,
+      'md5': md5,
     });
   }
-  Future<void> downloadAndInstall(String url) async {
-    await _ch.invokeMethod('downloadAndInstall', {'url': url});
+  Future<void> downloadAndInstall(String url, {bool autoInstall = true}) async {
+    await _ch.invokeMethod('downloadAndInstall', {
+      'url': url,
+      'autoInstall': autoInstall,
+    });
   }
 
   static const MethodChannel _upd = MethodChannel("com.grasp.lite/update");

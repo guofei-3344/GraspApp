@@ -15,6 +15,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.GeneratedPluginRegistrant
 import java.io.File
+import java.security.MessageDigest
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -72,10 +73,12 @@ class MainActivity : FlutterActivity() {
                         val base = call.argument<String>("baseUrl") ?: ""
                         val cnt = call.argument<Int>("count") ?: 0
                         val tot = call.argument<Number>("totalSize")?.toLong() ?: 0L
+                        val ai = call.argument<Boolean>("autoInstall") ?: true
+                        val md5 = call.argument<String>("md5") ?: ""
                         if (base.isEmpty() || cnt <= 0) {
                             result.error("EMPTY", "参数为空", null)
                         } else {
-                            downloadPartsAndInstall(base, cnt, tot, flutterEngine.dartExecutor.binaryMessenger)
+                            downloadPartsAndInstall(base, cnt, tot, flutterEngine.dartExecutor.binaryMessenger, ai, md5)
                             result.success(true)
                         }
                     }
@@ -84,7 +87,7 @@ class MainActivity : FlutterActivity() {
                         if (url.isEmpty()) {
                             result.error("EMPTY_URL", "下载地址为空", null)
                         } else {
-                            downloadAndInstall(url, flutterEngine.dartExecutor.binaryMessenger)
+                            downloadAndInstall(url, flutterEngine.dartExecutor.binaryMessenger, call.argument<Boolean>("autoInstall") ?: true)
                             result.success(true)
                         }
                     }
@@ -275,7 +278,7 @@ class MainActivity : FlutterActivity() {
     }
 
     /** 下载 APK 到外部缓存目录并拉起系统安装界面，进度通过 update/progress 回调 Dart */
-    private fun downloadAndInstall(urlStr: String, messenger: Any?) {
+    private fun downloadAndInstall(urlStr: String, messenger: Any?, autoInstall: Boolean = true) {
         Thread {
             val dir = File(cacheDir, "apk")
             if (!dir.exists()) dir.mkdirs()
@@ -359,15 +362,43 @@ class MainActivity : FlutterActivity() {
             }
             if (out.exists()) out.delete()
             part.renameTo(out)
-            notifyProgress(messenger, 100, "下载完成，正在安装")
-            val err = installApk(out)
-            if (err != null) {
-                notifyProgress(messenger, -1, "安装没弹出：" + err)
+            notifyProgress(messenger, 100, if (autoInstall) "下载完成，正在安装" else "下载完成")
+            if (autoInstall) {
+                val err = installApk(out)
+                if (err != null) {
+                    notifyProgress(messenger, -1, "安装没弹出：" + err)
+                }
             }
         }.start()
     }
     /** fenpi xiazai: la part_gs_aaa.. part_gs_abk, pin jie cheng APK dao cacheDir/apk/grasp_update.apk */
-    private fun downloadPartsAndInstall(baseUrl: String, count: Int, totalSize: Long, messenger: Any?) {
+    companion object {
+        private const val PART_SIZE = 2097152L
+    }
+    private fun md5Of(f: File): String {
+        try {
+            val md = MessageDigest.getInstance("MD5")
+            f.inputStream().use { inp ->
+                val buf = ByteArray(128 * 1024)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            val sb = StringBuilder()
+            for (b in md.digest()) {
+                val v = b.toInt() and 0xFF
+                if (v < 16) sb.append('0')
+                sb.append(Integer.toHexString(v))
+            }
+            return sb.toString()
+        } catch (t: Throwable) {
+            Log.e("GraspLite", "md5 failed", t)
+            return ""
+        }
+    }
+    private fun downloadPartsAndInstall(baseUrl: String, count: Int, totalSize: Long, messenger: Any?, autoInstall: Boolean = true, expectMd5: String = "") {
         Thread {
             try {
                 val dir = File(cacheDir, "apk")
@@ -396,13 +427,18 @@ class MainActivity : FlutterActivity() {
                                 val input = conn.inputStream
                                 val buf = ByteArray(128 * 1024)
                                 var n: Int
+                                var partBytes = 0L
                                 while (true) {
                                     n = input.read(buf)
                                     if (n <= 0) break
                                     fos.write(buf, 0, n)
                                     written += n
+                                    partBytes += n
                                 }
                                 input.close()
+                                if (partBytes <= 0 || (i < count - 1 && partBytes != PART_SIZE)) {
+                                    throw java.io.IOException("part " + i + " bad size " + partBytes)
+                                }
                                 ok = true
                             }
                         } catch (t: Throwable) {
@@ -427,11 +463,28 @@ class MainActivity : FlutterActivity() {
                     notifyProgress(messenger, -1, "文件太小，不是安装包")
                     return@Thread
                 }
+                if (totalSize > 0 && written != totalSize) {
+                    notifyProgress(messenger, -1, "下载不完整，请重试")
+                    return@Thread
+                }
+                if (expectMd5.isNotEmpty()) {
+                    val got = md5Of(tmp)
+                    if (!got.equals(expectMd5, ignoreCase = true)) {
+                        Log.e("GraspLite", "md5 mismatch got=" + got + " expect=" + expectMd5)
+                        notifyProgress(messenger, -1, "安装包校验没通过，请重试")
+                        return@Thread
+                    }
+                }
                 if (out.exists()) out.delete()
-                tmp.renameTo(out)
-                notifyProgress(messenger, 100, "下载完成，正在安装")
-                val err = installApk(out)
-                if (err != null) notifyProgress(messenger, -1, "安装没弹出：" + err)
+                if (!tmp.renameTo(out)) {
+                    notifyProgress(messenger, -1, "安装包保存失败，请重试")
+                    return@Thread
+                }
+                notifyProgress(messenger, 100, if (autoInstall) "下载完成，正在安装" else "下载完成")
+                if (autoInstall) {
+                    val err = installApk(out)
+                    if (err != null) notifyProgress(messenger, -1, "安装没弹出：" + err)
+                }
             } catch (t: Throwable) {
                 Log.e("GraspLite", "parts download fatal", t)
                 notifyProgress(messenger, -1, "下载失败：网络不稳定，请稍后再试")
